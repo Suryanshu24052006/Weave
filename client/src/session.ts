@@ -1,0 +1,192 @@
+import { Doc, opKey, type Id, type Op, type Range, type Snapshot } from '../../shared/crdt.ts';
+import { LIMITS, type ClientMsg, type Peer, type Role, type ServerMsg } from '../../shared/protocol.ts';
+import { api, HttpError } from './api.ts';
+
+type Saved = { site: string; seq: number; snapshot: Snapshot; pending: Op[] };
+type Inverse = { ranges: Range[] } | { left: Id | null; text: string };
+export type Status = 'connecting' | 'live' | 'offline' | 'gone';
+
+// --- one small IndexedDB table, so unsent work survives a closed tab or a crash ---
+const database = new Promise<IDBDatabase | null>((done) => {
+  try {
+    const r = indexedDB.open('weave', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('docs');
+    r.onsuccess = () => done(r.result); r.onerror = () => done(null);
+  } catch { done(null); }
+});
+async function table<T>(mode: IDBTransactionMode, run: (s: IDBObjectStore) => IDBRequest<T>): Promise<T | undefined> {
+  const db = await database; if (!db) return undefined;
+  return new Promise((done) => { const r = run(db.transaction('docs', mode).objectStore('docs')); r.onsuccess = () => done(r.result); r.onerror = () => done(undefined); });
+}
+/** Holds a named lock for the life of the tab. Resolves to a release function, or null if another tab has it. */
+const hold = (name: string) => new Promise<(() => void) | null>((done) => {
+  if (!navigator.locks) return done(null);
+  void navigator.locks.request(name, { ifAvailable: true }, (lock) => lock ? new Promise<void>((release) => done(release)) : done(null));
+});
+
+/** One open document: the local copy, the outbox, and the connection that keeps them in step with the server. */
+export class Session {
+  doc = new Doc(); seq = 0; pending: Op[] = []; peers = new Map<string, Peer>();
+  role: Role = 'viewer'; status: Status = 'connecting'; notice = ''; loaded = false; manual = false; version = 0;
+  selection: { a: Id | null; h: Id | null } = { a: null, h: null };
+  site: string;
+  private id: string; private uid: string;
+  private ws: WebSocket | null = null; private unsent: Op[] = []; private inbox: ServerMsg[] = []; private paused = false;
+  private listeners = new Set<() => void>(); private undoStack: Inverse[][] = []; private redoStack: Inverse[][] = [];
+  private lastEdit = 0; private tries = 0; private closed = false; private key = ''; private release: (() => void) | null = null;
+  private timers: Record<string, ReturnType<typeof setTimeout> | undefined> = {};
+
+  constructor(id: string, uid: string) {
+    this.id = id; this.uid = uid; this.site = `${uid}.${crypto.randomUUID().slice(0, 8)}`;
+    void this.start();
+  }
+  subscribe = (fn: () => void) => { this.listeners.add(fn); return () => { this.listeners.delete(fn); }; };
+  getVersion = () => this.version;
+  private changed() { this.version++; for (const fn of this.listeners) fn(); }
+  /** Runs `fn` at most once per `ms`, always with the latest state. */
+  private soon(name: string, ms: number, fn: () => void) { this.timers[name] ??= setTimeout(() => { this.timers[name] = undefined; fn(); }, ms); }
+
+  private async start() {
+    // Two tabs must never write as the same site, so each tab claims its own storage slot.
+    for (let slot = 0; slot < 8 && !this.release; slot++) {
+      const key = `${this.uid}/${this.id}/${slot}`;
+      this.release = await hold(key); if (this.release) this.key = key;
+    }
+    const saved = this.key ? await table<Saved>('readonly', (s) => s.get(this.key)) : undefined;
+    if (saved) { this.site = saved.site; this.seq = saved.seq; this.doc = Doc.from(saved.snapshot); this.pending = saved.pending; this.loaded = saved.seq > 0; }
+    await this.adopt();
+    if (this.closed) return this.release?.();
+    addEventListener('online', this.connect); addEventListener('pagehide', this.save);
+    this.changed(); this.connect();
+  }
+  /** Picks up edits stranded in slots whose tabs were closed while offline. */
+  private async adopt() {
+    for (let slot = 0; slot < 8 && this.key; slot++) {
+      const key = `${this.uid}/${this.id}/${slot}`; if (key === this.key) continue;
+      const release = await hold(key); if (!release) continue;
+      const other = await table<Saved>('readonly', (s) => s.get(key));
+      if (other?.pending.length) {
+        for (const op of other.pending) { this.doc.apply(op); this.pending.push(op); }
+        await this.save(); await table('readwrite', (s) => s.delete(key));
+      }
+      release();
+    }
+  }
+  private save = async () => {
+    if (this.key) await table('readwrite', (s) => s.put({ site: this.site, seq: this.seq, snapshot: this.doc.snapshot(), pending: this.pending } satisfies Saved, this.key));
+  };
+
+  private connect = () => {
+    if (this.closed || this.manual || this.ws || this.status === 'gone') return;
+    clearTimeout(this.timers.retry); this.timers.retry = undefined;
+    const ws = (this.ws = new WebSocket(`${location.origin.replace('http', 'ws')}/ws/${this.id}`));
+    ws.onopen = () => this.send({ t: 'hello', site: this.site, since: this.seq });
+    ws.onmessage = (e) => { if (this.ws !== ws) return; this.inbox.push(JSON.parse(e.data)); this.drain(); };
+    ws.onclose = () => { if (this.ws !== ws) return; this.ws = null; this.peers.clear(); this.unsent = []; void this.retry(); };
+  };
+  private async retry() {
+    if (this.closed) return;
+    this.status = 'offline'; this.changed();
+    if (this.manual) return;
+    try { await api('GET', `/docs/${this.id}`); } catch (e) {
+      // The server answered and said no: access is gone, so trying again would never help.
+      if (e instanceof HttpError && (e.status === 404 || e.status === 401)) { this.status = 'gone'; return this.changed(); }
+    }
+    // Spread reconnects out, so a restarted server is not hit by everyone at once.
+    this.soon('retry', Math.min(15_000, 400 * 2 ** this.tries++) * (0.5 + Math.random()), this.connect);
+  }
+  setOffline(on: boolean) {
+    this.manual = on;
+    if (on) { const ws = this.ws; this.ws = null; ws?.close(); this.peers.clear(); this.unsent = []; this.status = 'offline'; }
+    else { this.tries = 0; this.status = 'connecting'; this.connect(); }
+    this.changed();
+  }
+  close() {
+    this.closed = true; void this.save().then(() => this.release?.());
+    removeEventListener('online', this.connect); removeEventListener('pagehide', this.save);
+    for (const t of Object.values(this.timers)) clearTimeout(t);
+    this.ws?.close(); this.ws = null; this.listeners.clear();
+  }
+  private send(m: ClientMsg) { if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(m)); }
+
+  /** While an input method is composing, the text box must not change under it. Messages wait here. */
+  pause(on: boolean) { this.paused = on; if (!on) this.drain(); }
+  private drain() {
+    if (this.paused || !this.inbox.length) return;
+    for (const m of this.inbox.splice(0)) this.receive(m);
+    this.changed(); this.soon('save', 400, () => void this.save());
+  }
+  private receive(m: ServerMsg) {
+    if (m.t === 'init') {
+      if (m.snapshot) { this.doc = Doc.from(m.snapshot); for (const op of this.pending) this.doc.apply(op); }
+      this.take(m.ops); this.seq = m.seq; this.role = m.role; this.status = 'live'; this.loaded = true; this.tries = 0;
+      this.peers = new Map(m.peers.map((p) => [p.site, p]));
+      this.unsent = [...this.pending]; this.flush(); this.send({ t: 'cursor', ...this.selection });
+    } else if (m.t === 'ops') this.take(m.ops);
+    else if (m.t === 'cursor') this.peers.set(m.peer.site, m.peer);
+    else if (m.t === 'leave') this.peers.delete(m.site);
+    else {
+      // The server refused an edit, so this copy can no longer be trusted. Start again from the server's.
+      this.notice = `Your last edits were not accepted: ${m.reason}`;
+      this.pending = []; this.unsent = []; this.undoStack = []; this.redoStack = []; this.seq = 0; this.doc = new Doc(); this.loaded = false;
+      this.ws?.close();
+    }
+  }
+  private take(ops: [number, Op][]) {
+    const acked = new Set<string>();
+    for (const [seq, op] of ops) { this.doc.apply(op); this.seq = Math.max(this.seq, seq); acked.add(opKey(op)); }
+    if (this.pending.length) this.pending = this.pending.filter((p) => !acked.has(opKey(p)));
+  }
+  private flush = () => {
+    if (this.status !== 'live') return;
+    const ops: Op[] = []; let size = 0;
+    while (this.unsent.length && ops.length < LIMITS.batch) {
+      const op = this.unsent[0]; size += 'i' in op ? op.i[1].length : op.d.length * 30;
+      if (ops.length && size > 60_000) break;
+      ops.push(this.unsent.shift()!);
+    }
+    if (ops.length) this.send({ t: 'ops', ops });
+    if (this.unsent.length) this.soon('flush', 40, this.flush);
+  };
+  private queue(ops: Op[]) {
+    this.pending.push(...ops); if (this.status === 'live') this.unsent.push(...ops);
+    this.soon('flush', 40, this.flush); this.soon('save', 400, () => void this.save()); this.changed();
+  }
+
+  get canEdit() { return this.loaded && this.role !== 'viewer' && this.status !== 'gone'; }
+  edit(pos: number, del: number, text: string) {
+    if (!this.canEdit || (!del && !text)) return;
+    const removed = this.doc.text().slice(pos, pos + del), left = this.doc.anchor(pos), undo: Inverse[] = [], ops: Op[] = [];
+    if (del) { ops.push(...this.doc.edit(this.site, pos, del, '')); undo.push({ left, text: removed }); }
+    for (let at = 0; at < text.length; at += 10_000) {
+      const part = text.slice(at, at + 10_000), op = this.doc.edit(this.site, pos + at, 0, part);
+      ops.push(...op); undo.push({ ranges: [[this.site, op[0].c, part.length]] });
+    }
+    // Typing without a pause is undone as one step.
+    if (Date.now() - this.lastEdit < 700 && this.undoStack.length) this.undoStack[this.undoStack.length - 1].push(...undo); else this.undoStack.push(undo);
+    this.lastEdit = Date.now(); this.redoStack = []; this.queue(ops);
+  }
+  /** Undoes only your own edits. Other people's text stays, even where it sits inside yours. */
+  undo(redo = false) {
+    const step = (redo ? this.redoStack : this.undoStack).pop(); if (!step || !this.canEdit) return;
+    const back: Inverse[] = [], ops: Op[] = []; let caret: Id | null = null;
+    for (const inv of step.reverse()) {
+      if ('ranges' in inv) {
+        const { live, text, left } = this.doc.read(inv.ranges); if (!live.length) continue;
+        ops.push(this.doc.commit({ s: this.site, c: this.doc.clock + 1, d: live })); back.push({ left, text }); caret = left;
+      } else {
+        const start = this.doc.clock + 1; let left = inv.left;
+        for (let at = 0; at < inv.text.length; at += 10_000) {
+          const part = inv.text.slice(at, at + 10_000), op: Op = this.doc.commit({ s: this.site, c: this.doc.clock + 1, i: [left, part] });
+          ops.push(op); left = [this.site, op.c + part.length - 1];
+        }
+        back.push({ ranges: [[this.site, start, inv.text.length]] }); caret = left;
+      }
+    }
+    (redo ? this.undoStack : this.redoStack).push(back); this.lastEdit = 0; this.selection = { a: caret, h: caret }; this.queue(ops);
+  }
+  select(start: number, end: number) {
+    this.selection = { a: this.doc.anchor(start), h: this.doc.anchor(end) };
+    this.soon('cursor', 80, () => this.status === 'live' && this.send({ t: 'cursor', ...this.selection }));
+  }
+}

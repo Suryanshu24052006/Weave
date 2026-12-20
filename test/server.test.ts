@@ -1,0 +1,118 @@
+import test, { after, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createApp } from '../server/app.ts';
+import type { Op } from '../shared/crdt.ts';
+import { Client, call, until } from './helpers.ts';
+
+let app: ReturnType<typeof createApp>, base = '', dir = '', n = 0;
+const start = async () => { app = createApp({ dbPath: join(dir, 'db'), authLimit: 1000 }); base = `http://localhost:${await app.listen(0)}`; };
+before(async () => { dir = mkdtempSync(join(tmpdir(), 'weave-')); await start(); });
+after(async () => { await app.close(); rmSync(dir, { recursive: true, force: true }); });
+
+async function person(name: string) {
+  const r = await call(base, 'POST', '/register', { name, email: `${name}${++n}@example.com`, password: 'correct horse' });
+  assert.equal(r.status, 200); return { cookie: r.cookie, id: r.body.user.id as string };
+}
+async function shared(role: 'editor' | 'viewer') {
+  const ann = await person('Ann'), bob = await person('Bob');
+  const id = (await call(base, 'POST', '/docs', { title: 'Plan' }, ann.cookie)).body.id as string;
+  const { token } = (await call(base, 'POST', `/docs/${id}/invites`, { role }, ann.cookie)).body;
+  assert.equal((await call(base, 'POST', `/join/${token}`, {}, bob.cookie)).body.doc, id);
+  return { ann, bob, id };
+}
+const both = async (s: Awaited<ReturnType<typeof shared>>) => [await new Client(base, s.id, s.ann.cookie, `${s.ann.id}.1`).open(), await new Client(base, s.id, s.bob.cookie, `${s.bob.id}.1`).open()];
+
+test('accounts: register, sign in, sign out, and reject bad input', async () => {
+  const email = 'cy@example.com', password = 'long enough';
+  const r = await call(base, 'POST', '/register', { name: 'Cy', email, password });
+  assert.equal((await call(base, 'GET', '/me', undefined, r.cookie)).body.user.name, 'Cy');
+  assert.equal((await call(base, 'POST', '/register', { name: 'Cy', email, password })).status, 409);
+  assert.equal((await call(base, 'POST', '/register', { name: 'Cy', email: 'x@y.z', password: 'short' })).status, 400);
+  assert.equal((await call(base, 'POST', '/login', { email, password: 'wrong' })).status, 401);
+  assert.equal((await call(base, 'POST', '/login', { email, password })).status, 200);
+  await call(base, 'POST', '/logout', {}, r.cookie);
+  assert.equal((await call(base, 'GET', '/me', undefined, r.cookie)).status, 401);
+});
+
+test('requests from another site are refused', async () => {
+  assert.equal((await call(base, 'POST', '/guest', {}, '', 'https://evil.example')).status, 403);
+});
+
+test('permissions: strangers see nothing, only the owner shares or deletes', async () => {
+  const { ann, bob, id } = await shared('editor'); const eve = await person('Eve');
+  assert.equal((await call(base, 'GET', `/docs/${id}`, undefined, eve.cookie)).status, 404);
+  assert.equal((await call(base, 'GET', `/docs/${id}/history`, undefined, eve.cookie)).status, 404);
+  assert.equal((await call(base, 'POST', `/docs/${id}/invites`, { role: 'editor' }, bob.cookie)).status, 403);
+  assert.equal((await call(base, 'DELETE', `/docs/${id}`, undefined, bob.cookie)).status, 403);
+  assert.equal((await call(base, 'DELETE', `/docs/${id}/members/${ann.id}`, undefined, ann.cookie)).status, 404);
+  assert.notEqual((await new Client(base, id, eve.cookie, `${eve.id}.1`).open()).closed, 0);
+});
+
+test('two people editing at once end up with the same text', async () => {
+  const [a, b] = await both(await shared('editor'));
+  for (let k = 0; k < 30; k++) { a.edit(0, 0, `a${k} `); b.edit(b.doc.length >> 1, 0, `b${k} `); }
+  await until(() => !a.pending.length && !b.pending.length && a.seq === 60 && b.seq === 60, 'converge');
+  assert.equal(a.doc.text(), b.doc.text());
+  a.ws.close(); b.ws.close();
+});
+
+test('offline edits on both sides merge on reconnect, and resending changes nothing', async () => {
+  const [a, b] = await both(await shared('editor'));
+  a.edit(0, 0, 'The cat sat.'); await until(() => b.doc.length === 12, 'first sync');
+  await b.drop();
+  const offline = b.edit(4, 3, 'dog'); a.edit(12, 0, ' It purred.'); await until(() => !a.pending.length, 'a saved');
+  await b.open(); await until(() => !b.pending.length && a.doc.text() === b.doc.text(), 'merge');
+  assert.equal(a.doc.text(), 'The dog sat. It purred.');
+  const seq = a.seq;
+  b.send({ t: 'ops', ops: offline }); // as after a lost acknowledgement
+  b.edit(0, 0, '>'); await until(() => a.doc.text().startsWith('>'), 'marker');
+  assert.equal(a.doc.text(), '>The dog sat. It purred.'); assert.equal(a.seq, seq + 1);
+  a.ws.close(); b.ws.close();
+});
+
+test('viewers can read but not write, and removal takes effect at once', async () => {
+  const s = await shared('viewer'); const [a, b] = await both(s);
+  a.edit(0, 0, 'read me'); await until(() => b.doc.text() === 'read me', 'viewer receives');
+  b.edit(0, 0, 'hacked '); await until(() => b.rejected.length === 1, 'reject');
+  assert.equal(a.doc.text(), 'read me');
+  await call(base, 'DELETE', `/docs/${s.id}/members/${s.bob.id}`, undefined, s.ann.cookie);
+  await until(() => b.closed === 4001, 'cut off');
+  a.ws.close();
+});
+
+test('forged and malformed operations are refused', async () => {
+  const s = await shared('editor'); const [a, b] = await both(s); const me = b.site;
+  a.edit(0, 0, 'safe'); await until(() => b.doc.length === 4, 'sync');
+  const bad = [{ s: a.site, c: 99, i: [null, 'x'] }, { s: me, c: 9, i: [['ghost', 1], 'x'] }, { s: me, c: 9, i: [null, ''] }, { s: me, c: 1e9, i: [null, 'x'] }, { s: me, c: 1, i: [[a.site, 4], 'x'] }, { s: me, c: 9, d: [['ghost', 1, 1]] }, { s: me, c: 9, d: [] }, null, { s: me, c: -1, i: [null, 'x'] }];
+  for (const op of bad) b.send({ t: 'ops', ops: [op] });
+  await until(() => b.rejected.length === bad.length, 'all refused');
+  assert.equal(a.doc.text(), 'safe'); assert.equal(a.closed, 0);
+  a.ws.close(); b.ws.close();
+});
+
+test('everything survives a restart, and history replays any version', async () => {
+  const ann = await person('Ann'); const id = (await call(base, 'POST', '/docs', {}, ann.cookie)).body.id;
+  const a = await new Client(base, id, ann.cookie, `${ann.id}.1`).open();
+  let model = ''; const versions = ['']; let batch: Op[] = [];
+  for (let k = 0; k < 450; k++) {
+    const t = String.fromCharCode(97 + (k % 26)), p = (k * 7) % (model.length + 1);
+    batch.push(...a.edit(p, 0, t, false)); model = model.slice(0, p) + t + model.slice(p); versions.push(model);
+    if (batch.length === 50) { a.send({ t: 'ops', ops: batch }); batch = []; }
+  }
+  await until(() => !a.pending.length, 'saved');
+  await app.close(); await start();
+  const b = await new Client(base, id, ann.cookie, `${ann.id}.2`).open();
+  assert.equal(b.doc.text(), model); assert.equal(b.seq, 450);
+  for (const v of [0, 1, 199, 200, 201, 333, 450]) assert.equal((await call(base, 'GET', `/docs/${id}/history/${v}`, undefined, ann.cookie)).body.text, versions[v], `version ${v}`);
+  b.ws.close();
+});
+
+test('sign-in attempts are rate limited', async () => {
+  const tight = createApp({ dbPath: ':memory:', authLimit: 3 }); const url = `http://localhost:${await tight.listen(0)}`;
+  const codes: number[] = [];
+  for (let k = 0; k < 5; k++) codes.push((await call(url, 'POST', '/login', { email: 'a@b.c', password: 'nope' })).status);
+  await tight.close(); assert.deepEqual(codes, [401, 401, 401, 429, 429]);
+});

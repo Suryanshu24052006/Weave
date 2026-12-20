@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: weave
+    runtime: node
+    plan: free
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - { key: NODE_VERSION, value: 22.19.0 }
+      - { key: NODE_ENV, value: production }
+      - { key: TRUST_PROXY, value: "1" }

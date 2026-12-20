@@ -1,0 +1,155 @@
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { diff, diffLines } from '../../shared/crdt.ts';
+import type { Role } from '../../shared/protocol.ts';
+import { api } from './api.ts';
+import { Session } from './session.ts';
+
+type Person = { id: string; name: string; role?: Role };
+type Info = { title: string; role: Role; members: Person[]; authors: Person[] };
+type Sitting = { from: number; to: number; at: number; uid: string };
+const DYES = ['#27408b', '#b5382a', '#4d7a3a', '#8a3f86', '#a06f00', '#1f7a8c', '#7a4a2b'];
+const when = (t: number) => new Date(t).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+
+export function Editor({ id, uid, home }: { id: string; uid: string; home: () => void }) {
+  const [session, setSession] = useState<Session | null>(null);
+  useEffect(() => { const s = new Session(id, uid); setSession(s); return () => s.close(); }, [id, uid]);
+  return session && <Sheet key={id} id={id} uid={uid} session={session} home={home} />;
+}
+
+function Sheet({ id, uid, session, home }: { id: string; uid: string; session: Session; home: () => void }) {
+  const version = useSyncExternalStore(session.subscribe, session.getVersion);
+  const [info, setInfo] = useState<Info | null>(null);
+  const [threads, setThreads] = useState(false);
+  const [panel, setPanel] = useState<'share' | 'history' | null>(null);
+  const [past, setPast] = useState<{ seq: number; text: string } | null>(null);
+  const box = useRef<HTMLTextAreaElement>(null);
+  const text = useMemo(() => session.doc.text(), [version]);
+  const spans = useMemo(() => session.doc.spans(), [version]);
+
+  // Names arrive with the document, and again whenever someone we have not met shows up.
+  const uids = [...new Set([...spans.map((s) => s.s), ...session.peers.keys()].map((s) => s.slice(0, s.lastIndexOf('.'))))];
+  const strangers = uids.filter((u) => !info?.authors.some((p) => p.id === u) && !info?.members.some((p) => p.id === u)).join();
+  const load = () => api<Info>('GET', `/docs/${id}`).then(setInfo, () => {});
+  useEffect(() => { void load(); }, [id, strangers, session.status]);
+  const people = new Map<string, Person>();
+  for (const p of [...(info?.members ?? []), ...(info?.authors ?? [])]) if (!people.has(p.id)) people.set(p.id, p);
+  const order = [...people.keys()];
+  const color = (u: string) => DYES[Math.max(0, order.indexOf(u)) % DYES.length];
+  const nameOf = (u: string) => (u === uid ? 'You' : people.get(u)?.name ?? 'Someone');
+
+  // The text box is written to directly. Anchors put the caret back where it was, whatever arrived meanwhile.
+  useLayoutEffect(() => {
+    const el = box.current; if (!el || el.value === text) return;
+    const { a, h } = session.selection; el.value = text;
+    el.setSelectionRange(session.doc.position(a), session.doc.position(h));
+  }, [text, past]);
+  useEffect(() => {
+    const track = () => { const el = box.current; if (el && document.activeElement === el && el.value === session.doc.text()) session.select(el.selectionStart, el.selectionEnd); };
+    document.addEventListener('selectionchange', track); return () => document.removeEventListener('selectionchange', track);
+  }, [session]);
+  const typed = () => {
+    const el = box.current!; const d = diff(session.doc.text(), el.value, el.selectionEnd);
+    session.edit(d.pos, d.del, d.text); session.select(el.selectionStart, el.selectionEnd);
+  };
+  const keys = (e: React.KeyboardEvent) => {
+    if (!(e.ctrlKey || e.metaKey)) return; const k = e.key.toLowerCase();
+    if (k === 'z' || k === 'y') { e.preventDefault(); session.undo(k === 'y' || e.shiftKey); }
+  };
+
+  // A copy of the text sits behind the box, carrying the thread colours and everyone else's carets.
+  const carets = [...session.peers.values()].map((p) => ({ p, at: session.doc.position(p.h) })).sort((x, y) => x.at - y.at);
+  const layer: ReactNode[] = []; let at = 0, next = 0;
+  const flag = () => { const { p } = carets[next++]; layer.push(<i key={p.site} className="caret" style={{ '--dye': color(p.uid) } as React.CSSProperties}><b>{p.uid === uid ? 'You, other window' : p.name}</b></i>); };
+  for (const s of spans) {
+    const dye = color(s.s.slice(0, s.s.lastIndexOf('.'))); let from = 0;
+    while (next < carets.length && carets[next].at <= at + s.text.length) {
+      const cut = Math.max(0, carets[next].at - at);
+      if (cut > from) layer.push(<span key={`${at}+${from}`} style={{ textDecorationColor: dye }}>{s.text.slice(from, cut)}</span>);
+      from = Math.max(from, cut); flag();
+    }
+    if (from < s.text.length) layer.push(<span key={`${at}+${from}`} style={{ textDecorationColor: dye }}>{s.text.slice(from)}</span>);
+    at += s.text.length;
+  }
+  while (next < carets.length) flag();
+
+  const share = new Map<string, number>();
+  for (const s of spans) { const u = s.s.slice(0, s.s.lastIndexOf('.')); share.set(u, (share.get(u) ?? 0) + s.text.length); }
+  const n = session.pending.length;
+  const status = session.status === 'live' ? (n ? 'Saving' : 'Saved') : session.status === 'connecting' ? 'Connecting' : n ? `Offline, ${n} ${n === 1 ? 'edit' : 'edits'} kept on this device` : 'Offline';
+
+  if (session.status === 'gone') return <main className="empty"><h1>This document is not available</h1><p>It was deleted, or you no longer have access to it.</p><button className="main" onClick={home}>Back to your documents</button></main>;
+  return (
+    <div className="desk">
+      <header className="bar">
+        <button className="mark" onClick={home} aria-label="Back to your documents">Weave</button>
+        {info && <input key={info.title} className="title" aria-label="Document title" defaultValue={info.title} maxLength={120} readOnly={info.role === 'viewer'}
+          onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
+          onBlur={(e) => { const t = e.target.value.trim(); if (t && t !== info.title) void api('PATCH', `/docs/${id}`, { title: t }).then(load); else e.target.value = info.title; }} />}
+        <span className={`status ${session.status}`} role="status">{status}</span>
+        <span className="faces">{[...new Map([...session.peers.values()].map((p) => [p.uid, p])).values()].map((p) => <span key={p.uid} className="face" title={p.uid === uid ? 'You, in another window' : p.name} style={{ background: color(p.uid) }}>{p.name[0].toUpperCase()}</span>)}</span>
+        <nav>
+          <button aria-pressed={session.manual} onClick={() => session.setOffline(!session.manual)}>{session.manual ? 'Go online' : 'Work offline'}</button>
+          <button aria-pressed={threads} onClick={() => setThreads(!threads)}>Show threads</button>
+          <button aria-pressed={panel === 'history'} disabled={session.status !== 'live'} onClick={() => { setPanel(panel === 'history' ? null : 'history'); setPast(null); }}>History</button>
+          {info?.role === 'owner' && <button className="main" aria-pressed={panel === 'share'} onClick={() => { setPanel(panel === 'share' ? null : 'share'); setPast(null); }}>Share</button>}
+        </nav>
+      </header>
+      {session.notice && <p className="notice" role="alert">{session.notice}<button onClick={() => { session.notice = ''; session.setOffline(session.manual); }}>Dismiss</button></p>}
+      {panel === 'share' && info && <Share id={id} info={info} reload={load} />}
+      <article className={`sheet${threads ? ' threads' : ''}`}>
+        <div className="selvedge" aria-hidden="true">{[...share].map(([u, c]) => <span key={u} style={{ flexGrow: c, background: color(u) }} />)}</div>
+        {threads && <p className="legend">{[...share].map(([u, c]) => <span key={u}><i style={{ background: color(u) }} />{nameOf(u)} {Math.round((c / text.length) * 100)}%</span>)}</p>}
+        {past ? <pre className="text past">{past.text || ' '}</pre> : (
+          <div className="stack">
+            <div className="text layer" aria-hidden="true">{layer}{'\u200b'}</div>
+            <textarea ref={box} className="text" aria-label="Document text" spellCheck={false} readOnly={!session.canEdit} placeholder={!session.loaded ? 'Opening' : session.canEdit ? 'Start writing' : 'Nothing here yet'}
+              onInput={(e) => { if (!(e.nativeEvent as InputEvent).isComposing) typed(); }} onKeyDown={keys}
+              onCompositionStart={() => session.pause(true)} onCompositionEnd={() => { typed(); session.pause(false); }} />
+          </div>
+        )}
+      </article>
+      {panel === 'history' && <History id={id} nameOf={nameOf} color={color} show={setPast} canRestore={session.canEdit}
+        restore={(old) => { for (const d of diffLines(session.doc.text(), old)) session.edit(d.pos, d.del, d.text); setPast(null); setPanel(null); }} />}
+    </div>
+  );
+}
+
+function History({ id, nameOf, color, show, restore, canRestore }: { id: string; nameOf: (u: string) => string; color: (u: string) => string; show: (v: { seq: number; text: string } | null) => void; restore: (t: string) => void; canRestore: boolean }) {
+  const [log, setLog] = useState<Sitting[] | null>(null);
+  const [seq, setSeq] = useState(0);
+  const [old, setOld] = useState('');
+  useEffect(() => { void api<{ history: Sitting[] }>('GET', `/docs/${id}/history`).then((r) => { setLog(r.history); setSeq(r.history.at(-1)?.to ?? 0); }, () => setLog([])); }, [id]);
+  useEffect(() => {
+    if (!log?.length) return; let stale = false;
+    const t = setTimeout(() => void api('GET', `/docs/${id}/history/${seq}`).then((v) => { if (!stale) { show(v); setOld(v.text); } }, () => {}), 40);
+    return () => { stale = true; clearTimeout(t); };
+  }, [seq, log]);
+  if (!log) return null;
+  const last = log.at(-1)?.to ?? 0, now = log.find((s) => seq >= s.from && seq <= s.to);
+  if (!last) return <footer className="history"><p>No edits yet. History starts with the first character.</p></footer>;
+  return (
+    <footer className="history">
+      <div className="track">
+        <div className="sittings" aria-hidden="true">{log.map((s) => <span key={s.from} style={{ flexGrow: s.to - s.from + 1, background: color(s.uid) }} />)}</div>
+        <input type="range" min={0} max={last} value={seq} aria-label="Version" onChange={(e) => setSeq(Number(e.target.value))} />
+      </div>
+      <p>Edit {seq} of {last}{now ? `, ${nameOf(now.uid)}, ${when(now.at)}` : ', before the first edit'}</p>
+      {canRestore && <button className="main" disabled={seq === last} onClick={() => restore(old)}>Restore this version</button>}
+    </footer>
+  );
+}
+
+function Share({ id, info, reload }: { id: string; info: Info; reload: () => void }) {
+  const [link, setLink] = useState(''), [copied, setCopied] = useState(false);
+  const make = async (role: Role) => { const { token } = await api('POST', `/docs/${id}/invites`, { role }); setLink(`${location.origin}/join/${token}`); setCopied(false); };
+  return (
+    <section className="share" aria-label="Share">
+      <div><h2>Invite with a link</h2><p>Links work for 7 days.</p>
+        <button onClick={() => void make('editor')}>Link to edit</button> <button onClick={() => void make('viewer')}>Link to view</button>
+        {link && <p className="link"><input readOnly value={link} aria-label="Invite link" onFocus={(e) => e.target.select()} /><button className="main" onClick={() => void navigator.clipboard.writeText(link).then(() => setCopied(true))}>{copied ? 'Copied' : 'Copy link'}</button></p>}
+      </div>
+      <div><h2>People</h2><ul>{info.members.map((m) => <li key={m.id}><span>{m.name}</span>
+        {m.role === 'owner' ? <em>Owner</em> : <><select aria-label={`Access for ${m.name}`} value={m.role} onChange={(e) => void api('PATCH', `/docs/${id}/members/${m.id}`, { role: e.target.value }).then(reload)}><option value="editor">Can edit</option><option value="viewer">Can view</option></select><button onClick={() => void api('DELETE', `/docs/${id}/members/${m.id}`).then(reload)}>Remove</button></>}</li>)}</ul></div>
+    </section>
+  );
+}

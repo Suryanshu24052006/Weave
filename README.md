@@ -1,0 +1,150 @@
+# Weave
+
+**A collaborative editor that keeps working offline, built on a CRDT written from scratch.**
+
+Several people can edit one document at once. Anyone can lose their connection, keep typing, and merge back later without conflicts or lost edits.
+
+![Three people's threads in one document](docs/editor.png)
+
+| | |
+|---|---|
+| **Stack** | TypeScript, React, Node.js, WebSockets, SQLite, IndexedDB |
+| **Runtime dependencies** | `react`, `react-dom`, `ws`. No CRDT or editor library |
+| **Correctness** | 500 random runs of four replicas with shuffled, duplicated and delayed operations all converge |
+| **Load** | 100 people typing in one document: 38,736 deliveries/s, p95 21.8 ms, every copy identical (local test) |
+
+## Try it
+
+Needs Node.js 22.18 or newer.
+
+```bash
+npm install
+npm run dev        # http://localhost:4100
+```
+
+Press **Try it without an account**, then open the same address in a second window. Press **Work offline** in one, edit the same line in both, and go back online.
+
+## What it does
+
+- **Live editing** with named carets that stay attached to the text, not to an index.
+- **Offline work** stored in IndexedDB. It survives a reload or a closed tab, and is sent on reconnect.
+- **Threads** show who wrote each character.
+- **History** replays the document at any edit, and can restore it. Lines that did not change keep their authors.
+- **Undo** reverses only your own edits, even after others have typed inside them.
+- **Accounts and sharing** with owner, editor and viewer roles, invite links, and immediate removal.
+
+| History | Mobile |
+|---|---|
+| ![History slider](docs/history.png) | <img src="docs/mobile.png" width="260" alt="Editor on a phone"> |
+
+## How it works
+
+```mermaid
+flowchart LR
+  subgraph Browser
+    UI[React editor] --> S[Session<br/>outbox, undo, reconnect]
+    S <--> C1[CRDT replica]
+    S <--> I[(IndexedDB)]
+  end
+  subgraph Server
+    H[HTTP API<br/>accounts, sharing, history] --> D[(SQLite)]
+    R[Room<br/>validate, order, broadcast] --> D
+    R <--> C2[CRDT replica]
+  end
+  S <-->|WebSocket: operations| R
+  UI --> H
+```
+
+The same [`shared/crdt.ts`](shared/crdt.ts) runs on both sides.
+
+### The merge
+
+Every character gets a permanent id: a Lamport counter plus the id of the tab that typed it. An insert says "after character X", never "at position 12", so it means the same thing on every copy. Deleting leaves a tombstone, so later inserts can still find their neighbour.
+
+An id is always greater than the id it was inserted after. When two people type at the same spot, a new character skips any that follow with a greater id. That rule gives the same order however the operations arrive.
+
+### Losing the connection
+
+```mermaid
+sequenceDiagram
+  participant A as Ann (offline)
+  participant S as Server
+  participant B as Bob
+  A->>A: edit locally, save to IndexedDB
+  B->>S: ops
+  S->>S: validate, append to log
+  S->>B: confirmed, seq 41
+  A->>S: hello, I have seq 40
+  S->>A: op 41
+  A->>S: ops from the outbox
+  S->>A: confirmed, seq 42
+  S->>B: op 42
+```
+
+If a confirmation is lost, the client sends again. The server recognises the operation by its id and never stores it twice.
+
+### Decisions and trade-offs
+
+| Decision | Why | Cost |
+|---|---|---|
+| CRDT, not operational transformation | Merging needs no central transform step, so offline edits are ordinary edits | Each character carries an id, and tombstones are kept |
+| Chunks of 512 to 1,024 characters | Finding a position skips whole chunks | Still linear in the number of chunks. A balanced tree would scale further |
+| Append-only log, snapshot every 200 edits | Recovery and history use the same data | Storage grows with edits, not document length |
+| One server process | Each document has a single order, with no coordination | To scale out, documents must be routed to processes by id |
+| Plain text | Keeps the merge easy to verify | No rich formatting |
+
+### Security
+
+- Passwords use scrypt. Session and invite tokens are stored only as hashes.
+- Cookies are `HttpOnly` and `SameSite=Strict`. The origin is checked on writes and on WebSocket upgrades.
+- The server checks every operation: shape, size, authorship, and that it refers to real text. Nobody can write as someone else.
+- Sign-in attempts and socket messages are rate limited, and slow readers are disconnected.
+
+## Measurements
+
+Windows 11 laptop, Node 22.19. The load generator and the server share the machine, so there is no real network latency in these numbers.
+
+`npm run loadtest`: everyone types 4 edits per second into **one** document for 8 seconds.
+
+| People | Edits saved | Deliveries/s | p50 | p95 | p99 | Same text |
+|---:|---:|---:|---:|---:|---:|:---:|
+| 10 | 320 | 389 | 1.6 ms | 2.5 ms | 4.0 ms | yes |
+| 25 | 800 | 2,423 | 1.6 ms | 3.6 ms | 5.9 ms | yes |
+| 50 | 1,600 | 9,699 | 2.1 ms | 6.5 ms | 10.5 ms | yes |
+| 100 | 3,200 | 38,736 | 5.6 ms | 21.8 ms | 53.3 ms | yes |
+
+`npm run bench`: the CRDT alone.
+
+| Work | Time |
+|---|---:|
+| 100,000 characters typed in order | 292 ms |
+| 100,000 edits at random places | 658 ms |
+| Replay those random edits on another replica | 85 ms |
+| Load that document from a snapshot | 36 ms |
+
+## Tests
+
+```bash
+npm test           # 16 tests
+npm run typecheck
+```
+
+They cover convergence, offline merging, lost confirmations, forged operations, permissions, restart recovery, history and rate limits. The browser interface was checked by hand and has no automated tests yet.
+
+## Code map
+
+| Path | What is there |
+|---|---|
+| `shared/crdt.ts` | The CRDT: insert, delete, merge, snapshot, anchors |
+| `server/sync.ts` | Rooms, validation, ordering, broadcast |
+| `server/store.ts` | SQLite: log, snapshots, accounts, sharing |
+| `client/src/session.ts` | Offline outbox, reconnect, undo |
+| `client/src/editor.tsx` | Editor, carets, history, sharing |
+
+## Deploy
+
+`render.yaml` is a Render blueprint. Free instances have no permanent disk, so accounts and documents there are cleared on every restart or deploy. To keep them, attach a disk and point `DB_PATH` at it.
+
+## License
+
+[MIT](LICENSE)
