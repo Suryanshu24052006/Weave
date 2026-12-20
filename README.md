@@ -14,11 +14,11 @@ Several people can edit one document at once. Anyone can lose their connection, 
 
 | | |
 |---|---|
-| **Status** | Version 1.0, complete and deployed. 32 tests pass on every push |
+| **Status** | Version 1.0, complete and deployed. 40 tests pass on every push |
 | **Stack** | TypeScript, React, Node.js, WebSockets, SQLite, IndexedDB |
 | **Runtime dependencies** | `react`, `react-dom`, `ws`. No CRDT or editor library |
-| **Correctness** | 500 random runs of four replicas with shuffled, duplicated and delayed operations all converge. 32 tests in total |
-| **Load** | 25 people typing in one document: 2,400 deliveries/s, p95 10 ms or less in every run, every copy identical (local test). [All results, up to 100 people](TEST-RESULTS.md) |
+| **Correctness** | 500 random runs of four replicas with shuffled, duplicated and delayed operations all converge. 40 tests in total |
+| **Load** | 100 people typing in one document: 39,500 deliveries/s, p95 under 200 ms in five runs out of five, every copy identical (local test). [All runs, good and bad](TEST-RESULTS.md) |
 
 ## Try it
 
@@ -116,6 +116,7 @@ The fix has two halves. Each load now writes under a new site id, so ids are nev
 |---|---|---|
 | CRDT, not operational transformation | Merging needs no central transform step, so offline edits are ordinary edits | Each character carries an id, and tombstones are kept |
 | Chunks of 512 to 1,024 characters | Finding a position skips whole chunks | Still linear in the number of chunks. A balanced tree would scale further |
+| Edits in a busy room are sent in batches | One socket write per edit per person overwhelmed the server at 50 people | Up to a few tens of milliseconds of extra delay in a busy room, none in a quiet one |
 | Append-only log, with a snapshot each time the log outgrows the last one | Recovery and history use the same data, and snapshots cannot outpace edits | Storage grows with every edit ever made |
 | One server process | Each document has a single order, with no coordination | To scale out, documents must be routed to processes by id |
 | Plain text | Keeps the merge easy to verify | No rich formatting |
@@ -135,12 +136,12 @@ Windows 11 laptop, Node 22.19. The load generator and the server share the machi
 
 | People | Edits saved | Deliveries/s | p50 | p95 | p99 | Same text |
 |---:|---:|---:|---:|---:|---:|:---:|
-| 10 | 320 | 389 | 2.1 ms | 3.3 ms | 4.3 ms | yes |
-| 25 | 800 | 2,424 | 2.4 ms | 4.3 ms | 17.4 ms | yes |
-| 50 | 1,600 | 9,701 | 3.5 ms | 8.6 ms | 26.0 ms | yes |
-| 100 | 3,200 | 38,790 | 7.1 ms | 33.0 ms | 53.2 ms | yes |
+| 10 | 320 | 400 | 3.1 ms | 5.5 ms | 36.5 ms | yes |
+| 25 | 800 | 2,487 | 18.8 ms | 50.2 ms | 62.3 ms | yes |
+| 50 | 1,600 | 9,933 | 32.6 ms | 68.2 ms | 94.9 ms | yes |
+| 100 | 3,200 | 39,556 | 56.7 ms | 181.6 ms | 294.5 ms | yes |
 
-This is one good run. Later runs at 50 and 100 people were sometimes much slower: see [TEST-RESULTS.md](TEST-RESULTS.md).
+Each cell is the **worst** of five runs in a row. Before the server batched its messages, 100 people pushed the delay to a minute. The cause, the fix and every run are in [TEST-RESULTS.md](TEST-RESULTS.md).
 
 `npm run bench`: the CRDT alone.
 
@@ -154,11 +155,11 @@ This is one good run. Later runs at 50 and 100 people were sometimes much slower
 ## Tests
 
 ```bash
-npm test           # 32 tests
+npm test           # 40 tests
 npm run typecheck
 ```
 
-They cover convergence, offline merging, lost confirmations, forged operations, permissions, restart recovery, history and rate limits. `test/session.test.ts` runs the browser's own sync code against a real server, including crashes, undo and refused edits. The visual interface was checked in a real browser but has no automated tests yet.
+They cover convergence, batching, offline merging, lost confirmations, forged operations, permissions, restart recovery, history and rate limits. `test/session.test.ts` runs the browser's own sync code against a real server, including crashes, undo and refused edits. The visual interface was checked in a real browser but has no automated tests yet.
 
 ## Code map
 

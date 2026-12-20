@@ -127,7 +127,7 @@ export class Session {
       this.peers = new Map(m.peers.map((p) => [p.site, p]));
       this.unsent = [...this.pending]; this.flush(); this.send({ t: 'cursor', ...this.selection });
     } else if (m.t === 'ops') this.take(m.ops);
-    else if (m.t === 'cursor') this.peers.set(m.peer.site, m.peer);
+    else if (m.t === 'cursors') { for (const p of m.peers) if (p.site !== this.site) this.peers.set(p.site, p); }
     else if (m.t === 'leave') this.peers.delete(m.site);
   }
   /** The server refused an edit, so this copy can no longer be trusted. Hand back the unsent text and start again from the server's. */
