@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { count, findAll } from '../shared/text.ts';
 import { Doc, diff, diffLines, type Op } from '../shared/crdt.ts';
 
 /** Small seeded generator, so a failing run can be repeated from its seed. */
@@ -89,4 +90,10 @@ test('restoring an old version leaves unchanged lines, and their authors, alone'
     for (const d of diffLines(a, b)) s = s.slice(0, d.pos) + d.text + s.slice(d.pos + d.del);
     assert.equal(s, b);
   }
+});
+
+test('find treats symbols as plain text, and words are counted in any script', () => {
+  assert.deepEqual(findAll('a.b A.B axb', 'a.b'), [0, 4]); assert.deepEqual(findAll('a.b A.B', 'A.B', true), [4]);
+  assert.deepEqual(findAll('aaaa', 'aa'), [0, 2]); assert.deepEqual(findAll('abc', ''), []); assert.deepEqual(findAll('İİ x', 'x'), [3]);
+  assert.equal(count("It's 6.30, नमस्ते well-known").words >= 4, true); assert.equal(count('').words, 0);
 });

@@ -3,6 +3,7 @@ import { diff, diffLines } from '../../shared/crdt.ts';
 import type { Role } from '../../shared/protocol.ts';
 import { api } from './api.ts';
 import { Session } from './session.ts';
+import { Facts, Find, Marks, type Search } from './tools.tsx';
 
 type Person = { id: string; name: string; role?: Role };
 type Info = { title: string; role: Role; members: Person[]; authors: Person[] };
@@ -22,7 +23,13 @@ function Sheet({ id, uid, session, home }: { id: string; uid: string; session: S
   const [threads, setThreads] = useState(false);
   const [panel, setPanel] = useState<'share' | 'history' | null>(null);
   const [past, setPast] = useState<{ seq: number; text: string } | null>(null);
+  const [finding, setFinding] = useState(false), [search, setSearch] = useState<Search | null>(null);
   const box = useRef<HTMLTextAreaElement>(null);
+  // A file opened from the documents page is written in as the first edit.
+  useEffect(() => {
+    const file = session.status === 'live' && session.canEdit ? sessionStorage.getItem(`import/${id}`) : null;
+    if (file !== null) { sessionStorage.removeItem(`import/${id}`); session.edit(0, 0, file); }
+  }, [session.status, version]);
   const text = useMemo(() => session.doc.text(), [version]);
   const spans = useMemo(() => session.doc.spans(), [version]);
 
@@ -53,6 +60,7 @@ function Sheet({ id, uid, session, home }: { id: string; uid: string; session: S
   };
   const keys = (e: React.KeyboardEvent) => {
     if (!(e.ctrlKey || e.metaKey)) return; const k = e.key.toLowerCase();
+    if (k === 'f') { e.preventDefault(); setFinding(true); }
     if (k === 'z' || k === 'y') { e.preventDefault(); session.undo(k === 'y' || e.shiftKey); }
   };
 
@@ -85,28 +93,32 @@ function Sheet({ id, uid, session, home }: { id: string; uid: string; session: S
         {info && <input key={info.title} className="title" aria-label="Document title" defaultValue={info.title} maxLength={120} readOnly={info.role === 'viewer'}
           onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
           onBlur={(e) => { const t = e.target.value.trim(); if (t && t !== info.title) void api('PATCH', `/docs/${id}`, { title: t }).then(load); else e.target.value = info.title; }} />}
-        <span className={`status ${session.status}`} role="status">{status}</span>
+        <span className={`status ${session.status}`}>{status}</span><span className="unseen" role="status">{session.status === 'live' ? 'Connected' : session.status === 'offline' ? 'Offline. Your edits are kept on this device.' : ''}</span>
         <span className="faces">{[...new Map([...session.peers.values()].map((p) => [p.uid, p])).values()].map((p) => <span key={p.uid} className="face" title={p.uid === uid ? 'You, in another window' : p.name} style={{ background: color(p.uid) }}>{p.name[0].toUpperCase()}</span>)}</span>
         <nav>
           <button aria-pressed={session.manual} onClick={() => session.setOffline(!session.manual)}>{session.manual ? 'Go online' : 'Work offline'}</button>
+          <button aria-pressed={finding} disabled={!!past} onClick={() => setFinding(!finding)}>Find</button>
           <button aria-pressed={threads} onClick={() => setThreads(!threads)}>Show threads</button>
           <button aria-pressed={panel === 'history'} disabled={session.status !== 'live'} onClick={() => { setPanel(panel === 'history' ? null : 'history'); setPast(null); }}>History</button>
           {info?.role === 'owner' && <button className="main" aria-pressed={panel === 'share'} onClick={() => { setPanel(panel === 'share' ? null : 'share'); setPast(null); }}>Share</button>}
         </nav>
       </header>
-      {session.notice && <p className="notice" role="alert">{session.notice}<button onClick={() => { session.notice = ''; session.setOffline(session.manual); }}>Dismiss</button></p>}
+      {session.notice && <p className="notice" role="alert">{session.notice}{session.rescued && <button onClick={() => void navigator.clipboard.writeText(session.rescued)}>Copy the unsent text</button>}<button onClick={() => session.dismiss()}>Dismiss</button></p>}
       {panel === 'share' && info && <Share id={id} info={info} reload={load} />}
+      {finding && !past && <Find session={session} text={text} show={setSearch} close={() => { setFinding(false); box.current?.focus(); }} />}
       <article className={`sheet${threads ? ' threads' : ''}`}>
         <div className="selvedge" aria-hidden="true">{[...share].map(([u, c]) => <span key={u} style={{ flexGrow: c, background: color(u) }} />)}</div>
         {threads && <p className="legend">{[...share].map(([u, c]) => <span key={u}><i style={{ background: color(u) }} />{nameOf(u)} {Math.round((c / text.length) * 100)}%</span>)}</p>}
         {past ? <pre className="text past">{past.text || ' '}</pre> : (
           <div className="stack">
+            {search && search.hits.length > 0 && <Marks text={text} search={search} />}
             <div className="text layer" aria-hidden="true">{layer}{'\u200b'}</div>
             <textarea ref={box} className="text" aria-label="Document text" spellCheck={false} readOnly={!session.canEdit} placeholder={!session.loaded ? 'Opening' : session.canEdit ? 'Start writing' : 'Nothing here yet'}
               onInput={(e) => { if (!(e.nativeEvent as InputEvent).isComposing) typed(); }} onKeyDown={keys}
               onCompositionStart={() => session.pause(true)} onCompositionEnd={() => { typed(); session.pause(false); }} />
           </div>
         )}
+        {!past && <Facts text={text} title={info?.title ?? ''} />}
       </article>
       {panel === 'history' && <History id={id} nameOf={nameOf} color={color} show={setPast} canRestore={session.canEdit}
         restore={(old) => { for (const d of diffLines(session.doc.text(), old)) session.edit(d.pos, d.del, d.text); setPast(null); setPanel(null); }} />}

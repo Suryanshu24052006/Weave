@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { Component, useEffect, useState, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { api } from './api.ts';
 import { Demo } from './demo.tsx';
@@ -8,6 +8,15 @@ import './style.css';
 type User = { id: string; name: string; email: string | null };
 type Row = { id: string; title: string; updated: number; role: string; people: number };
 const go = (path: string) => { history.pushState(null, '', path); dispatchEvent(new PopStateEvent('popstate')); };
+
+/** If the interface fails, say so. Edits are already in the document and on this device. */
+class Safety extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+  static getDerivedStateFromError() { return { failed: true }; }
+  render() {
+    return this.state.failed ? <main className="empty"><h1>Weave hit a problem</h1><p>Your text is kept. Reload the page to carry on.</p><button className="main" onClick={() => location.reload()}>Reload</button></main> : this.props.children;
+  }
+}
 
 function App() {
   const [path, setPath] = useState(location.pathname);
@@ -71,17 +80,25 @@ function Welcome({ invited, enter }: { invited: boolean; enter: (u: User, doc?: 
 }
 
 function Home({ user, leave }: { user: User; leave: () => void }) {
-  const [docs, setDocs] = useState<Row[] | null>(null), [error, setError] = useState('');
+  const [docs, setDocs] = useState<Row[] | null>(null), [error, setError] = useState(''), [filter, setFilter] = useState('');
+  const shown = docs?.filter((d) => d.title.toLowerCase().includes(filter.trim().toLowerCase()));
   const load = () => api<{ docs: Row[] }>('GET', '/docs').then((r) => setDocs(r.docs), (e) => setError(e.message));
   useEffect(() => { void load(); }, []);
   const create = () => api<{ id: string }>('POST', '/docs', { title: 'Untitled' }).then((r) => go(`/d/${r.id}`), (e) => setError(e.message));
+  const openFile = async (file: File | undefined) => {
+    if (!file) return;
+    if (file.size > 400_000) return setError('That file is too large. The limit is 400 KB.');
+    const text = (await file.text()).replace(/\r\n?/g, '\n'); if (text.includes('\0')) return setError('That does not look like a text file.');
+    try { const { id } = await api<{ id: string }>('POST', '/docs', { title: file.name.replace(/\.[^.]+$/, '').slice(0, 120).trim() || 'Untitled' }); sessionStorage.setItem(`import/${id}`, text); go(`/d/${id}`); } catch (e) { setError((e as Error).message); }
+  };
   return (
     <main className="home">
       <header className="bar"><p className="mark">Weave</p><span className="who">{user.name}{user.email ? '' : ', guest in this browser only'}</span><nav><button onClick={leave}>Sign out</button></nav></header>
-      <div className="head"><h1>Your documents</h1><button className="main" onClick={() => void create()}>New document</button></div>
+      <div className="head"><h1>Your documents</h1>{!!docs?.length && <input type="search" aria-label="Search your documents" placeholder="Search titles" value={filter} onChange={(e) => setFilter(e.target.value)} />}<label className="file">Open a text file<input type="file" accept=".txt,.md,.markdown,.csv,text/*" onChange={(e) => { void openFile(e.target.files?.[0]); e.target.value = ''; }} /></label><button className="main" onClick={() => void create()}>New document</button></div>
       {error && <p className="error" role="alert">{error}</p>}
       {docs?.length === 0 && <p>Nothing here yet. Create a document, or open an invite link someone sent you.</p>}
-      <ul className="docs">{docs?.map((d) => (
+      {!!docs?.length && !shown?.length && <p>No document title contains "{filter.trim()}".</p>}
+      <ul className="docs">{shown?.map((d) => (
         <li key={d.id}><a href={`/d/${d.id}`} onClick={(e) => { if (e.metaKey || e.ctrlKey) return; e.preventDefault(); go(`/d/${d.id}`); }}><strong>{d.title}</strong><span>{new Date(d.updated).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}</span><span>{d.people === 1 ? 'Only you' : `${d.people} people`}</span></a>
           {d.role === 'owner' && <button aria-label={`Delete ${d.title}`} onClick={() => { if (confirm(`Delete "${d.title}" for everyone? This cannot be undone.`)) void api('DELETE', `/docs/${d.id}`).then(load); }}>Delete</button>}</li>
       ))}</ul>
@@ -90,4 +107,4 @@ function Home({ user, leave }: { user: User; leave: () => void }) {
 }
 
 if ('serviceWorker' in navigator) void navigator.serviceWorker.register('/sw.js').catch(() => {});
-createRoot(document.getElementById('root')!).render(<App />);
+createRoot(document.getElementById('root')!).render(<Safety><App /></Safety>);

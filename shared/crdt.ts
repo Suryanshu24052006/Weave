@@ -22,6 +22,12 @@ interface Item { s: string; c: number; ch: string; dead: boolean; chunk: Chunk }
 interface Chunk { items: Item[]; live: number }
 
 const CHUNK = 512;
+/** Most ranges one delete may carry, so an operation always fits in a message. */
+const RANGES = 2000;
+function extend(to: Range[], s: string, c: number) {
+  const r = to[to.length - 1];
+  if (r && r[0] === s && r[1] + r[2] === c) r[2]++; else to.push([s, c, 1]);
+}
 const after = (a: Item, s: string, c: number) => a.c > c || (a.c === c && a.s > s);
 export const opLength = (op: Op) => ('i' in op ? op.i[1].length : 1);
 export const opKey = (op: Op) => `${op.s}:${op.c}`;
@@ -140,13 +146,16 @@ export class Doc {
     const left = this.anchor(pos);
     if (del > 0) {
       const d: Range[] = [];
-      for (const it of this.liveFrom(pos, del)) {
-        const r = d[d.length - 1];
-        if (r && r[0] === it.s && r[1] + r[2] === it.c) r[2]++; else d.push([it.s, it.c, 1]);
-      }
-      if (d.length) ops.push(this.commit({ s: site, c: this.clock + 1, d }));
+      for (const it of this.liveFrom(pos, del)) extend(d, it.s, it.c);
+      ops.push(...this.remove(site, d));
     }
     if (text) ops.push(this.commit({ s: site, c: this.clock + 1, i: [left, text] }));
+    return ops;
+  }
+
+  remove(site: string, ranges: Range[]): DeleteOp[] {
+    const ops: DeleteOp[] = [];
+    for (let k = 0; k < ranges.length; k += RANGES) ops.push(this.commit({ s: site, c: this.clock + 1, d: ranges.slice(k, k + RANGES) }));
     return ops;
   }
 
@@ -158,7 +167,7 @@ export class Doc {
     for (const [s, c, n] of ranges) for (let k = 0; k < n; k++) {
       const it = this.find(s, c + k);
       if (!it || it.dead) continue;
-      live.push([s, c + k, 1]); text += it.ch;
+      extend(live, s, c + k); text += it.ch;
       first = Math.min(first, this.position([s, c + k]) - 1);
     }
     return { live, text, left: live.length ? this.anchor(first) : null };

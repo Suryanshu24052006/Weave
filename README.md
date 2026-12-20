@@ -4,7 +4,7 @@
 
 **A collaborative editor that keeps working offline, built on a CRDT written from scratch.**
 
-Several people can edit one document at once. Anyone can lose their connection, keep typing, and merge back later without conflicts or lost edits.
+Several people can edit one document at once. Anyone can lose their connection, reload, keep typing, and merge back later with no conflict to resolve.
 
 ![Landing page with a live merge demo](docs/landing.png)
 
@@ -14,8 +14,8 @@ Several people can edit one document at once. Anyone can lose their connection, 
 |---|---|
 | **Stack** | TypeScript, React, Node.js, WebSockets, SQLite, IndexedDB |
 | **Runtime dependencies** | `react`, `react-dom`, `ws`. No CRDT or editor library |
-| **Correctness** | 500 random runs of four replicas with shuffled, duplicated and delayed operations all converge |
-| **Load** | 100 people typing in one document: 38,736 deliveries/s, p95 21.8 ms, every copy identical (local test) |
+| **Correctness** | 500 random runs of four replicas with shuffled, duplicated and delayed operations all converge. 24 tests in total |
+| **Load** | 100 people typing in one document: 38,790 deliveries/s, p95 33.0 ms, every copy identical (local test) |
 
 ## Try it
 
@@ -34,10 +34,13 @@ Press **Try it without an account**, then open the same address in a second wind
 - **A live demo on the landing page**: two real copies you can disconnect, edit and merge.
 - **Live editing** with named carets that stay attached to the text, not to an index.
 - **Offline work** stored in IndexedDB. A service worker keeps the app itself, so documents you have opened before open and stay editable with no connection.
-- **Threads** show who wrote each character.
+- **Threads** show who wrote what. Text that returns through undo is credited to whoever brought it back.
+- **Everyday tools**: find and replace, word count, opening text files, and download as `.txt` or `.md`.
 - **History** replays the document at any edit, and can restore it. Lines that did not change keep their authors.
 - **Undo** reverses only your own edits, even after others have typed inside them.
 - **Accounts and sharing** with owner, editor and viewer roles, invite links, and immediate removal.
+
+![Find and replace](docs/find.png)
 
 | History | Mobile |
 |---|---|
@@ -89,13 +92,21 @@ sequenceDiagram
 
 If a confirmation is lost, the client sends again. The server recognises the operation by its id and never stores it twice.
 
+If the server refuses an edit, for example because the author was made a viewer while offline, the copy resets to the server's version and the unsent text is offered for copying.
+
+### The hardest bug
+
+Edits are sent after 40 ms but saved to the device after 400 ms. If the tab crashed in between, it came back from an older copy with the same site id and an old counter. The next character typed reused an id the server already had, the server took it for a resend, and **the new text vanished without an error**.
+
+The fix has two halves. Each load now writes under a new site id, so ids are never reused. The server also compares a resend with what it stored, and refuses it if the text differs. The test is "a crash between sending and saving loses nothing" in [`test/session.test.ts`](test/session.test.ts).
+
 ### Decisions and trade-offs
 
 | Decision | Why | Cost |
 |---|---|---|
 | CRDT, not operational transformation | Merging needs no central transform step, so offline edits are ordinary edits | Each character carries an id, and tombstones are kept |
 | Chunks of 512 to 1,024 characters | Finding a position skips whole chunks | Still linear in the number of chunks. A balanced tree would scale further |
-| Append-only log, snapshot every 200 edits | Recovery and history use the same data | Storage grows with edits, not document length |
+| Append-only log, with a snapshot each time the log outgrows the last one | Recovery and history use the same data, and snapshots cannot outpace edits | Storage grows with every edit ever made |
 | One server process | Each document has a single order, with no coordination | To scale out, documents must be routed to processes by id |
 | Plain text | Keeps the merge easy to verify | No rich formatting |
 
@@ -114,28 +125,28 @@ Windows 11 laptop, Node 22.19. The load generator and the server share the machi
 
 | People | Edits saved | Deliveries/s | p50 | p95 | p99 | Same text |
 |---:|---:|---:|---:|---:|---:|:---:|
-| 10 | 320 | 389 | 1.6 ms | 2.5 ms | 4.0 ms | yes |
-| 25 | 800 | 2,423 | 1.6 ms | 3.6 ms | 5.9 ms | yes |
-| 50 | 1,600 | 9,699 | 2.1 ms | 6.5 ms | 10.5 ms | yes |
-| 100 | 3,200 | 38,736 | 5.6 ms | 21.8 ms | 53.3 ms | yes |
+| 10 | 320 | 389 | 2.1 ms | 3.3 ms | 4.3 ms | yes |
+| 25 | 800 | 2,424 | 2.4 ms | 4.3 ms | 17.4 ms | yes |
+| 50 | 1,600 | 9,701 | 3.5 ms | 8.6 ms | 26.0 ms | yes |
+| 100 | 3,200 | 38,790 | 7.1 ms | 33.0 ms | 53.2 ms | yes |
 
 `npm run bench`: the CRDT alone.
 
 | Work | Time |
 |---|---:|
-| 100,000 characters typed in order | 292 ms |
-| 100,000 edits at random places | 658 ms |
-| Replay those random edits on another replica | 85 ms |
-| Load that document from a snapshot | 36 ms |
+| 100,000 characters typed in order | 237 ms |
+| 100,000 edits at random places | 543 ms |
+| Replay those random edits on another replica | 61 ms |
+| Load that document from a snapshot | 40 ms |
 
 ## Tests
 
 ```bash
-npm test           # 17 tests
+npm test           # 24 tests
 npm run typecheck
 ```
 
-They cover convergence, offline merging, lost confirmations, forged operations, permissions, restart recovery, history and rate limits. The browser interface was checked by hand and has no automated tests yet.
+They cover convergence, offline merging, lost confirmations, forged operations, permissions, restart recovery, history and rate limits. `test/session.test.ts` runs the browser's own sync code against a real server, including crashes, undo and refused edits. The visual interface was checked in a real browser but has no automated tests yet.
 
 ## Code map
 
@@ -146,6 +157,7 @@ They cover convergence, offline merging, lost confirmations, forged operations, 
 | `server/store.ts` | SQLite: log, snapshots, accounts, sharing |
 | `client/src/session.ts` | Offline outbox, reconnect, undo |
 | `client/src/editor.tsx` | Editor, carets, history, sharing |
+| `client/src/demo.tsx` | The live merge demo on the landing page |
 
 ## Deploy
 

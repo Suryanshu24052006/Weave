@@ -127,13 +127,20 @@ export class Store {
   append(doc: string, seq: number, uid: string, op: Op) {
     this.q('INSERT INTO ops VALUES (?,?,?,?,?,?,?)').run(doc, seq, op.s, op.c, uid, Date.now(), JSON.stringify(op));
   }
-  seqOf(doc: string, op: Op) { return this.one<{ seq: number }>('SELECT seq FROM ops WHERE doc = ? AND site = ? AND c = ?', doc, op.s, op.c)?.seq; }
+  stored(doc: string, op: Op): { seq: number; op: Op } | undefined {
+    const r = this.one<{ seq: number; body: string }>('SELECT seq, body FROM ops WHERE doc = ? AND site = ? AND c = ?', doc, op.s, op.c);
+    return r && { seq: r.seq, op: JSON.parse(r.body) };
+  }
   since(doc: string, seq: number): [number, Op][] {
     return this.all<{ seq: number; body: string }>('SELECT seq, body FROM ops WHERE doc = ? AND seq > ? ORDER BY seq', doc, seq).map((r) => [r.seq, JSON.parse(r.body)]);
   }
   touched(id: string, doc: Doc, from: number, to: number) {
     this.q('UPDATE docs SET updated = ? WHERE id = ?').run(Date.now(), id);
-    if (Math.floor(from / SNAPSHOT_EVERY) !== Math.floor(to / SNAPSHOT_EVERY))
+    if (Math.floor(from / SNAPSHOT_EVERY) === Math.floor(to / SNAPSHOT_EVERY)) return;
+    // Only once the log has outgrown the last snapshot, so snapshots of a big document cannot pile up faster than its edits.
+    const last = this.one<{ seq: number; size: number }>('SELECT seq, LENGTH(body) AS size FROM snapshots WHERE doc = ? ORDER BY seq DESC LIMIT 1', id);
+    const since = this.one<{ size: number }>('SELECT SUM(LENGTH(body)) AS size FROM ops WHERE doc = ? AND seq > ?', id, last?.seq ?? 0)!.size;
+    if (!last || since >= last.size)
       this.q('INSERT OR REPLACE INTO snapshots VALUES (?,?,?)').run(id, to, JSON.stringify(doc.snapshot()));
   }
   /** The log folded into sittings: consecutive edits by one person without a minute's pause. */

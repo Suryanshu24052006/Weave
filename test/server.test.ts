@@ -123,3 +123,12 @@ test('one person cannot flood the API', async () => {
   assert.equal(codes.filter((c) => c === 200).length, 600); assert.equal(codes.filter((c) => c === 429).length, 50);
   assert.equal((await person('Bob')).cookie.startsWith('weave='), true); // others are unaffected
 });
+
+test('a small message cannot order a huge amount of work, or reuse an id for new text', async () => {
+  const [a, b] = await both(await shared('editor')); a.edit(0, 0, 'x'.repeat(20_000)); await until(() => b.doc.length === 20_000, 'sync');
+  const began = Date.now(); b.send({ t: 'ops', ops: [{ s: b.site, c: 90_000, d: Array.from({ length: 1000 }, () => [a.site, 1, 20_000]) }] });
+  await until(() => b.rejected.length === 1, 'refused'); assert.ok(Date.now() - began < 500); assert.equal(a.doc.length, 20_000);
+  const [op] = b.edit(0, 0, 'real'); await until(() => !b.pending.length, 'saved');
+  b.send({ t: 'ops', ops: [{ ...op, i: [null, 'fake'] }] }); await until(() => b.rejected.length === 2, 'refused again');
+  a.ws.close(); b.ws.close();
+});

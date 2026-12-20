@@ -22,6 +22,8 @@ function refuse(op: any, doc: Doc, uid: string): string | null {
     if (op.i[0] && op.i[0][1] >= op.c) return 'insert is older than the text it follows';
     for (let k = 0; k < op.i[1].length; k++) if (doc.has([op.s, op.c + k])) return 'character id already used';
   } else if (!Array.isArray(op.d) || !op.d.length || op.d.length > LIMITS.insert || !op.d.every(isRange)) return 'malformed delete';
+  // Nobody can delete more characters than exist. Without this, a short message could ask for hours of work.
+  else if (op.d.reduce((n: number, r: Range) => n + r[2], 0) > doc.size) return 'delete is larger than the document';
   return doc.ready(op) ? null : 'refers to text the server has never seen';
 }
 
@@ -101,9 +103,16 @@ export class Sync {
       let why: string | null = null;
       for (const op of ops) {
         // A client that lost the acknowledgement sends again. Confirm it; never store it twice.
-        const known = op && typeof op.s === 'string' && int(op.c) && op.s.startsWith(`${conn.user.id}.`) ? this.store.seqOf(room.id, op) : undefined;
-        if (known) { repeats.push([known, op]); continue; }
+        const known = op && typeof op.s === 'string' && int(op.c) && op.s.startsWith(`${conn.user.id}.`) ? this.store.stored(room.id, op) : undefined;
+        if (known) {
+          // Send back what was stored. After a crash the client may remember only the start of what it sent.
+          const was = known.op, same = 'i' in was && 'i' in op ? Array.isArray(op.i) && typeof op.i[1] === 'string' && was.i[1].startsWith(op.i[1]) && String(was.i[0]) === String(op.i[0]) : JSON.stringify(was) === JSON.stringify({ s: op.s, c: op.c, d: (op as any).d });
+          if (!same) { why = 'operation id already used for a different edit'; break; }
+          repeats.push([known.seq, was]); continue;
+        }
         if ((why = refuse(op, room.doc, conn.user.id))) break;
+        if ('d' in op) conn.tokens -= op.d.reduce((n, r) => n + r[2], 0) / 10_000; // big deletes use up more of the allowance
+        if (conn.tokens < -100) { why = 'too much work at once'; break; }
         const clean: Op = 'i' in op ? { s: op.s, c: op.c, i: [op.i[0], op.i[1]] } : { s: op.s, c: op.c, d: op.d };
         this.store.append(room.id, ++room.seq, conn.user.id, clean);
         room.doc.apply(clean);
