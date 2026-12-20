@@ -16,8 +16,8 @@ Several people can edit one document at once. Anyone can lose their connection, 
 |---|---|
 | **Stack** | TypeScript, React, Node.js, WebSockets, SQLite, IndexedDB |
 | **Runtime dependencies** | `react`, `react-dom`, `ws`. No CRDT or editor library |
-| **Correctness** | 500 random runs of four replicas with shuffled, duplicated and delayed operations all converge. 25 tests in total |
-| **Load** | 100 people typing in one document: 38,790 deliveries/s, p95 33.0 ms, every copy identical (local test) |
+| **Correctness** | 500 random runs of four replicas with shuffled, duplicated and delayed operations all converge. 32 tests in total |
+| **Load** | 25 people typing in one document: p95 10 ms or less in four runs out of four. At 100, two runs stayed under 50 ms and two fell seconds behind. Every copy identical each time. [All results](TEST-RESULTS.md) (local test) |
 
 ## Try it
 
@@ -139,6 +139,8 @@ Windows 11 laptop, Node 22.19. The load generator and the server share the machi
 | 50 | 1,600 | 9,701 | 3.5 ms | 8.6 ms | 26.0 ms | yes |
 | 100 | 3,200 | 38,790 | 7.1 ms | 33.0 ms | 53.2 ms | yes |
 
+This is one good run. Later runs at 50 and 100 people were sometimes much slower: see [TEST-RESULTS.md](TEST-RESULTS.md).
+
 `npm run bench`: the CRDT alone.
 
 | Work | Time |
@@ -151,7 +153,7 @@ Windows 11 laptop, Node 22.19. The load generator and the server share the machi
 ## Tests
 
 ```bash
-npm test           # 25 tests
+npm test           # 32 tests
 npm run typecheck
 ```
 
