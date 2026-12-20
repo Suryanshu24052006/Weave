@@ -26,7 +26,7 @@ function Sheet({ id, uid, session, home }: { id: string; uid: string; session: S
   const [panel, setPanel] = useState<'share' | 'history' | null>(null);
   const [past, setPast] = useState<{ seq: number; text: string } | null>(null);
   const [preview, setPreview] = useState(false), [focus, setFocus] = useState(false), [helping, setHelping] = useState(false);
-  const [finding, setFinding] = useState(false), [search, setSearch] = useState<Search | null>(null);
+  const [finding, setFinding] = useState(false), [search, setSearch] = useState<Search | null>(null), [problem, setProblem] = useState('');
   const box = useRef<HTMLTextAreaElement>(null);
   // A file opened from the documents page is written in as the first edit.
   useEffect(() => {
@@ -41,6 +41,8 @@ function Sheet({ id, uid, session, home }: { id: string; uid: string; session: S
   const strangers = uids.filter((u) => !info?.authors.some((p) => p.id === u) && !info?.members.some((p) => p.id === u)).join();
   const load = () => api<Info>('GET', `/docs/${id}`).then((i) => { setInfo(i); localStorage.setItem(`info/${uid}/${id}`, JSON.stringify(i)); }, () => {});
   useEffect(() => { void load(); }, [id, strangers, session.status]);
+  /** Runs a change that needs the server, then shows its result or why it failed. */
+  const change = (method: string, path: string, body?: unknown) => api(method, `/docs/${id}${path}`, body).then((r) => { setProblem(''); void load(); return r; }, (e) => { setProblem((e as Error).message); return null; });
   const people = new Map<string, Person>();
   for (const p of [...(info?.members ?? []), ...(info?.authors ?? [])]) if (!people.has(p.id)) people.set(p.id, p);
   const order = [...people.keys()];
@@ -92,7 +94,10 @@ function Sheet({ id, uid, session, home }: { id: string; uid: string; session: S
   const n = session.pending.length;
   const status = session.status === 'live' ? (n ? 'Saving' : 'Saved') : session.status === 'connecting' ? 'Connecting' : n ? `Offline, ${n} ${n === 1 ? 'edit' : 'edits'} kept on this device` : 'Offline';
 
-  if (session.status === 'gone') return <main className="empty"><h1>This document is not available</h1><p>It was deleted, or you no longer have access to it.</p><button className="main" onClick={home}>Back to your documents</button></main>;
+  const rescue = session.rescued && <button onClick={() => void navigator.clipboard.writeText(session.rescued)}>Copy the unsent text</button>;
+  if (session.status === 'gone') return session.signedOut
+    ? <main className="empty"><h1>You are signed out</h1><p>Sign in again to carry on. {n ? 'Your unsent edits are kept on this device and will be sent then.' : ''}</p><button className="main" onClick={() => location.reload()}>Sign in</button> {rescue}</main>
+    : <main className="empty"><h1>This document is not available</h1><p>It was deleted, or you no longer have access to it. {rescue ? 'Some of your text was never sent. Copy it before you leave.' : ''}</p><button className="main" onClick={home}>Back to your documents</button> {rescue}</main>;
   return (
     <div className={`desk${focus ? ' focus' : ''}`}>
       {focus && <button className="leave" onClick={() => setFocus(false)}>Leave focus</button>}
@@ -100,7 +105,7 @@ function Sheet({ id, uid, session, home }: { id: string; uid: string; session: S
         <button className="mark" onClick={home} aria-label="Back to your documents">Weave</button>
         {info && <input key={info.title} className="title" aria-label="Document title" defaultValue={info.title} maxLength={120} readOnly={info.role === 'viewer'}
           onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
-          onBlur={(e) => { const t = e.target.value.trim(); if (t && t !== info.title) void api('PATCH', `/docs/${id}`, { title: t }).then(load); else e.target.value = info.title; }} />}
+          onBlur={(e) => { const t = e.target.value.trim(); const el = e.target; if (t && t !== info.title) void change('PATCH', '', { title: t }).then((ok) => { if (!ok) el.value = info.title; }); else el.value = info.title; }} />}
         <span className={`status ${session.status}`}>{status}</span><span className="unseen" role="status">{session.status === 'live' ? 'Connected' : session.status === 'offline' ? 'Offline. Your edits are kept on this device.' : ''}</span>
         <span className="faces">{[...new Map([...session.peers.values()].map((p) => [p.uid, p])).values()].map((p) => <span key={p.uid} className="face" title={p.uid === uid ? 'You, in another window' : p.name} style={{ background: color(p.uid) }}>{p.name[0].toUpperCase()}</span>)}</span>
         <nav>
@@ -112,8 +117,9 @@ function Sheet({ id, uid, session, home }: { id: string; uid: string; session: S
           {info?.role === 'owner' && <button className="main" aria-pressed={panel === 'share'} onClick={() => { setPanel(panel === 'share' ? null : 'share'); setPast(null); }}>Share</button>}
         </nav>
       </header>
-      {session.notice && <p className="notice" role="alert">{session.notice}{session.rescued && <button onClick={() => void navigator.clipboard.writeText(session.rescued)}>Copy the unsent text</button>}<button onClick={() => session.dismiss()}>Dismiss</button></p>}
-      {panel === 'share' && info && <Share id={id} info={info} reload={load} />}
+      {session.notice && <p className="notice" role="alert">{session.notice}{rescue}<button onClick={() => session.dismiss()}>Dismiss</button></p>}
+      {problem && <p className="notice" role="alert">{problem}<button onClick={() => setProblem('')}>Dismiss</button></p>}
+      {panel === 'share' && info && <Share info={info} change={change} />}
       {finding && !past && !preview && <Find session={session} text={text} show={setSearch} close={() => { setFinding(false); box.current?.focus(); }} />}
       <article className={`sheet${threads ? ' threads' : ''}`}>
         <div className="selvedge" aria-hidden="true">{[...share].map(([u, c]) => <span key={u} style={{ flexGrow: c, background: color(u) }} />)}</div>
@@ -134,7 +140,7 @@ function Sheet({ id, uid, session, home }: { id: string; uid: string; session: S
         {!past && <Facts text={text} title={info?.title ?? ''} />}
       </article>
       {panel === 'history' && <History id={id} nameOf={nameOf} color={color} show={setPast} canRestore={session.canEdit}
-        restore={(old) => { for (const d of diffLines(session.doc.text(), old)) session.edit(d.pos, d.del, d.text); setPast(null); setPanel(null); }} />}
+        restore={(old) => { session.editAll(diffLines(session.doc.text(), old)); setPast(null); setPanel(null); }} />}
     </div>
   );
 }
@@ -164,17 +170,19 @@ function History({ id, nameOf, color, show, restore, canRestore }: { id: string;
   );
 }
 
-function Share({ id, info, reload }: { id: string; info: Info; reload: () => void }) {
+function Share({ info, change }: { info: Info; change: (method: string, path: string, body?: unknown) => Promise<any> }) {
   const [link, setLink] = useState(''), [copied, setCopied] = useState(false);
-  const make = async (role: Role) => { const { token } = await api('POST', `/docs/${id}/invites`, { role }); setLink(`${location.origin}/join/${token}`); setCopied(false); };
+  const make = async (role: Role) => { const made = await change('POST', '/invites', { role }); if (made) { setLink(`${location.origin}/join/${made.token}`); setCopied(false); } };
+  // Taking access away turns old links off on the server, so do not keep showing one.
+  const access = (who: string, role: string | null) => change(role ? 'PATCH' : 'DELETE', `/members/${who}`, role ? { role } : undefined).then((ok) => { if (ok && role !== 'editor') setLink(''); });
   return (
     <section className="share" aria-label="Share">
-      <div><h2>Invite with a link</h2><p>Links work for 7 days.</p>
+      <div><h2>Invite with a link</h2><p>Links work for 7 days. Removing someone turns off every link, and limiting someone to viewing turns off the links to edit.</p>
         <button onClick={() => void make('editor')}>Link to edit</button> <button onClick={() => void make('viewer')}>Link to view</button>
         {link && <p className="link"><input readOnly value={link} aria-label="Invite link" onFocus={(e) => e.target.select()} /><button className="main" onClick={() => void navigator.clipboard.writeText(link).then(() => setCopied(true))}>{copied ? 'Copied' : 'Copy link'}</button></p>}
       </div>
       <div><h2>People</h2><ul>{info.members.map((m) => <li key={m.id}><span>{m.name}</span>
-        {m.role === 'owner' ? <em>Owner</em> : <><select aria-label={`Access for ${m.name}`} value={m.role} onChange={(e) => void api('PATCH', `/docs/${id}/members/${m.id}`, { role: e.target.value }).then(reload)}><option value="editor">Can edit</option><option value="viewer">Can view</option></select><button onClick={() => void api('DELETE', `/docs/${id}/members/${m.id}`).then(reload)}>Remove</button></>}</li>)}</ul></div>
+        {m.role === 'owner' ? <em>Owner</em> : <><select aria-label={`Access for ${m.name}`} value={m.role} onChange={(e) => void access(m.id, e.target.value)}><option value="editor">Can edit</option><option value="viewer">Can view</option></select><button onClick={() => void access(m.id, null)}>Remove</button></>}</li>)}</ul></div>
     </section>
   );
 }

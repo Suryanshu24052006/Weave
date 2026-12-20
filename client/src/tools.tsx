@@ -21,7 +21,7 @@ export function Find({ session, text, show, close }: { session: Session; text: s
       {session.canEdit && <>
         <input aria-label="Replace with" placeholder="Replace with" value={swap} maxLength={200} onChange={(e) => setSwap(e.target.value)} />
         <button type="button" disabled={!hits.length} onClick={() => session.edit(hits[now], query.length, swap)}>Replace</button>
-        <button type="button" disabled={!hits.length} onClick={() => { for (const pos of [...hits].reverse()) session.edit(pos, query.length, swap); }}>Replace all</button>
+        <button type="button" disabled={!hits.length} onClick={() => session.editAll(hits.map((pos) => ({ pos, del: query.length, text: swap })).reverse())}>Replace all</button>
       </>}
       <button type="button" onClick={close}>Close</button>
     </form>

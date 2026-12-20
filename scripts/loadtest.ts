@@ -6,18 +6,21 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { opKey } from '../shared/crdt.ts';
+import { LIMITS } from '../shared/protocol.ts';
 import { Client, call, until } from '../test/helpers.ts';
 
 const RATE = 4, SECONDS = 8, PORT = 4199, THREADS = 4, base = `http://localhost:${PORT}`;
-type Job = { id: string; cookie: string; uid: string; people: number; mine: number[] };
+type Guest = { cookie: string; uid: string };
+/** One account may only open so many connections, so the people are spread over several. */
+type Job = { id: string; guests: Guest[]; people: number; mine: number[] };
 /** `sent` and each row of `got` hold a time for every edit, by its place in the document's order. Zero means never. */
 type Result = { sent: Float64Array; got: Float64Array[]; texts: string[]; extra: number };
 /** One clock for every thread. */
 const now = () => Number(process.hrtime.bigint()) / 1e6;
 
-async function type({ id, cookie, uid, people, mine }: Job): Promise<Result> {
+async function type({ id, guests, people, mine }: Job): Promise<Result> {
   const edits = people * RATE * SECONDS, sent = new Float64Array(edits + 1), at = new Map<string, number>(); let extra = 0;
-  const all = await Promise.all(mine.map((k) => new Client(base, id, cookie, `${uid}.load${k}`).open()));
+  const all = await Promise.all(mine.map((k) => { const g = guests[Math.floor(k / LIMITS.sockets)]; return new Client(base, id, g.cookie, `${g.uid}.load${k}`).open(); }));
   const got = all.map((c) => {
     const row = new Float64Array(edits + 1);
     c.onOps = (ops) => { const t = now(); for (const [seq, op] of ops) { if (row[seq]) extra++; row[seq] = t; if (op.s === c.site) sent[seq] = at.get(opKey(op))!; } };
@@ -38,10 +41,12 @@ async function type({ id, cookie, uid, people, mine }: Job): Promise<Result> {
   return { sent, got, texts: all.map((c) => c.doc.text()), extra };
 }
 
-async function run(people: number, cookie: string, uid: string) {
-  const id = (await call(base, 'POST', '/docs', { title: 'load' }, cookie)).body.id as string;
+async function run(people: number, guests: Guest[]) {
+  const id = (await call(base, 'POST', '/docs', { title: 'load' }, guests[0].cookie)).body.id as string;
+  const { token } = (await call(base, 'POST', `/docs/${id}/invites`, { role: 'editor' }, guests[0].cookie)).body;
+  for (const g of guests.slice(1)) await call(base, 'POST', `/join/${token}`, {}, g.cookie);
   const workers = Array.from({ length: THREADS }, (_, t) => new Worker(new URL(import.meta.url), {
-    workerData: { id, cookie, uid, people, mine: Array.from({ length: people }, (_, k) => k).filter((k) => k % THREADS === t) } satisfies Job,
+    workerData: { id, guests, people, mine: Array.from({ length: people }, (_, k) => k).filter((k) => k % THREADS === t) } satisfies Job,
   }));
   try {
     const next = <T>() => Promise.all(workers.map((w) => new Promise<T>((ok, no) => { w.once('message', ok); w.once('error', no); })));
@@ -68,9 +73,10 @@ else {
   await new Promise<void>((ok) => server.stdout.once('data', () => ok()));
   let ok = true;
   try {
-    const { cookie, body } = await call(base, 'POST', '/guest', {});
+    const sizes = [10, 25, 50, 100], guests: Guest[] = [];
+    while (guests.length * LIMITS.sockets < Math.max(...sizes)) { const g = await call(base, 'POST', '/guest', {}); guests.push({ cookie: g.cookie, uid: g.body.user.id }); }
     console.log(`${RATE} edits/s each for ${SECONDS}s, all in one document\n\npeople | edits saved | deliveries/s | p50 ms | p95 ms | p99 ms | same text`);
-    for (const people of [10, 25, 50, 100]) ok = (await run(people, cookie, body.user.id)) && ok;
+    for (const people of sizes) ok = (await run(people, guests)) && ok;
   } finally { const gone = new Promise((r) => server.once('exit', r)); server.kill(); await gone; rmSync(dir, { recursive: true, force: true }); }
   process.exit(ok ? 0 : 1);
 }

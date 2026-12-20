@@ -11,5 +11,5 @@ export type ServerMsg =
   | { t: 'reject'; reason: string }
   | { t: 'cursors'; peers: Peer[] }
   | { t: 'leave'; site: string };
-/** Operations per message, characters per insert, characters a document may ever hold, bytes per message. */
-export const LIMITS = { batch: 200, insert: 20_000, assist: 4000, size: 500_000, message: 512 * 1024 };
+/** Operations per message, characters per insert, characters a document may ever hold, bytes per message, open connections per person. */
+export const LIMITS = { batch: 200, insert: 20_000, assist: 4000, size: 500_000, message: 512 * 1024, sockets: 20 };

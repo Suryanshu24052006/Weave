@@ -95,14 +95,19 @@ export class Store {
   rename(doc: string, title: string) { this.q('UPDATE docs SET title = ?, updated = ? WHERE id = ?').run(title, Date.now(), doc); }
   deleteDoc(doc: string) { this.q('DELETE FROM docs WHERE id = ?').run(doc); }
   setRole(doc: string, uid: string, role: Role | null) {
-    // The owner can never be demoted or removed, so a document always has one.
-    const r = role
-      ? this.q("UPDATE members SET role = ? WHERE doc = ? AND uid = ? AND role <> 'owner'").run(role, doc, uid)
-      : this.q("DELETE FROM members WHERE doc = ? AND uid = ? AND role <> 'owner'").run(doc, uid);
-    return r.changes > 0;
+    return this.transaction(() => {
+      // Links can be used many times, so an old one would let a removed person back in, or a demoted one back up.
+      if (role !== 'editor') this.q("DELETE FROM invites WHERE doc = ? AND (? IS NULL OR role = 'editor')").run(doc, role);
+      // The owner can never be demoted or removed, so a document always has one.
+      const r = role
+        ? this.q("UPDATE members SET role = ? WHERE doc = ? AND uid = ? AND role <> 'owner'").run(role, doc, uid)
+        : this.q("DELETE FROM members WHERE doc = ? AND uid = ? AND role <> 'owner'").run(doc, uid);
+      return r.changes > 0;
+    });
   }
   createInvite(doc: string, role: Role) {
     const token = newId(18);
+    this.q('DELETE FROM invites WHERE expires < ?').run(Date.now());
     this.q('INSERT INTO invites VALUES (?,?,?,?)').run(sha(token), doc, role, Date.now() + 7 * 864e5);
     return token;
   }

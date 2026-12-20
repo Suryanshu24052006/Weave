@@ -4,10 +4,12 @@ import assert from 'node:assert/strict';
 import WebSocket from 'ws';
 import { createApp } from '../server/app.ts';
 import type { Session as SessionType } from '../client/src/session.ts';
+import type * as SessionModule from '../client/src/session.ts';
+import { findAll } from '../shared/text.ts';
 import { Client, call, until } from './helpers.ts';
 
 const disk = new Map<string, unknown>(), locks = new Set<string>();
-let cookie = '', base = '', app: ReturnType<typeof createApp>, Session: typeof SessionType, open: SessionType[] = [];
+let cookie = '', base = '', app: ReturnType<typeof createApp>, Session: typeof SessionType, device: typeof SessionModule, open: SessionType[] = [];
 const reply = (result?: unknown) => { const r: any = { result }; queueMicrotask(() => r.onsuccess?.()); return r; };
 const define = (name: string, value: unknown) => Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
 
@@ -16,11 +18,12 @@ before(async () => {
   define('location', { origin: base }); define('addEventListener', () => {}); define('removeEventListener', () => {});
   define('indexedDB', { open: () => reply({ transaction: () => ({ objectStore: () => ({
     get: (k: string) => reply(structuredClone(disk.get(k))), put: (v: unknown, k: string) => { disk.set(k, structuredClone(v)); return reply(); }, delete: (k: string) => { disk.delete(k); return reply(); },
+    getAll: () => reply(structuredClone([...disk.values()])), clear: () => { disk.clear(); return reply(); },
   }) }) }) });
   define('navigator', { locks: { request: async (name: string, _: unknown, run: (lock: unknown) => unknown) => { if (locks.has(name)) return run(null); locks.add(name); await run({}); locks.delete(name); } } });
   define('WebSocket', class extends WebSocket { constructor(url: string) { super(url, { headers: { cookie, origin: base } }); this.on('error', () => {}); } });
   const real = fetch; define('fetch', (path: string, o: RequestInit = {}) => real(path.startsWith('/') ? base + path : path, path.startsWith('/') ? { ...o, headers: { ...o.headers, cookie, origin: base } } : o));
-  ({ Session } = await import('../client/src/session.ts'));
+  device = await import('../client/src/session.ts'); ({ Session } = device);
 });
 afterEach(async () => { open.forEach((s) => s.close()); open = []; await until(() => !locks.size, 'locks released'); disk.clear(); });
 after(() => app.close());
@@ -81,4 +84,42 @@ test('a refused edit is handed back, and the copy recovers', async () => {
   assert.equal(b.rescued, ' and my long paragraph');
   await until(() => b.status === 'live' && b.doc.text() === 'still shared', 'recovered');
   b.dismiss(); assert.equal(b.notice, ''); assert.equal(b.status, 'live'); a.ws.close();
+});
+
+test('each person sees the other\'s caret where it was put, and never their own', async () => {
+  const { id, uid, s } = await fresh(); const t = await start(id, uid);
+  s.edit(0, 0, 'hello world'); s.select(5, 5);
+  const seen = () => { const p = t.peers.get(s.site); return p ? t.doc.position(p.h) : -1; };
+  await until(() => seen() === 5 && s.peers.size === 1, 'caret arrives');
+  t.edit(0, 0, '>> '); await until(() => s.doc.text() === '>> hello world', 'sync'); assert.equal(seen(), 8);
+  assert.deepEqual([...s.peers.keys()], [t.site]); assert.deepEqual([...t.peers.keys()], [s.site]);
+  s.close(); await until(() => !t.peers.size, 'caret leaves');
+});
+
+test('signing out forgets this device\'s copies, and what is written afterwards is still kept', async () => {
+  const { id, uid, s } = await fresh(); s.setOffline(true); s.edit(0, 0, 'unsent'); s.close(); await until(() => !locks.size, 'closed');
+  assert.equal(await device.unsentEdits(), 1); await device.forget(); assert.equal(disk.size, 0); assert.equal(await device.unsentEdits(), 0);
+  const t = await start(id, uid); t.setOffline(true); t.edit(0, 0, 'after'); t.close(); await until(() => !locks.size, 'closed again');
+  const u = new Session(id, uid); open.push(u); await until(() => u.loaded, 'opened from the device'); assert.equal(u.doc.text(), 'after');
+});
+
+test('replacing thousands of matches is quick, and one undo puts them back', async () => {
+  const { s, saved } = await fresh(), text = 'the cat sat on the mat and '.repeat(3700); // 100,000 characters
+  s.edit(0, 0, text); await settled(s); await pause(); const began = Date.now();
+  s.editAll(findAll(text, 'the').reverse().map((pos) => ({ pos, del: 3, text: 'a' }))); assert.ok(Date.now() - began < 2000, `${Date.now() - began} ms`);
+  assert.equal(s.doc.text(), text.replaceAll('the', 'a')); s.undo(); assert.equal(s.doc.text(), text); s.undo(true);
+  await until(() => s.status === 'live' && !s.pending.length, 'saved', 30_000); assert.equal(await saved(), text.replaceAll('the', 'a'));
+});
+
+test('losing access while offline hands back the unsent text, and says which kind of loss it was', async () => {
+  const { id, s } = await fresh(); const ann = cookie; s.setOffline(true); s.edit(0, 0, 'my words');
+  await call(base, 'DELETE', `/docs/${id}`, undefined, ann); s.setOffline(false);
+  await until(() => s.status === 'gone', 'gone'); assert.equal(s.rescued, 'my words'); assert.equal(s.signedOut, false);
+  const next = await fresh(); next.s.setOffline(true); next.s.edit(0, 0, 'kept'); await call(base, 'POST', '/logout', {}, cookie); next.s.setOffline(false);
+  await until(() => next.s.status === 'gone', 'signed out'); assert.equal(next.s.signedOut, true); assert.equal(next.s.pending.length, 1);
+});
+
+test('undo pressed while viewing only does not use up the step', async () => {
+  const { s } = await fresh(); s.edit(0, 0, 'word'); s.role = 'viewer'; s.undo(); assert.equal(s.doc.text(), 'word');
+  s.role = 'owner'; s.undo(); assert.equal(s.doc.text(), ''); await settled(s);
 });

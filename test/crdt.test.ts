@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { count, findAll } from '../shared/text.ts';
+import { count, findAll, lineStarts } from '../shared/text.ts';
 import { Doc, diff, diffLines, type Op } from '../shared/crdt.ts';
 
 /** Small seeded generator, so a failing run can be repeated from its seed. */
@@ -48,7 +48,7 @@ test('replicas converge when operations arrive shuffled, duplicated and late (50
   }
 });
 
-test('text typed at the same spot by two people is never interleaved', () => {
+test('two words typed at the same spot are never mixed together', () => {
   const a = new Doc(), b = new Doc();
   const x = a.edit('a', 0, 0, 'hello '), y = b.edit('b', 0, 0, 'world ');
   y.forEach((o) => a.apply(o)); x.forEach((o) => b.apply(o));
@@ -96,4 +96,24 @@ test('find treats symbols as plain text, and words are counted in any script', (
   assert.deepEqual(findAll('a.b A.B axb', 'a.b'), [0, 4]); assert.deepEqual(findAll('a.b A.B', 'A.B', true), [4]);
   assert.deepEqual(findAll('aaaa', 'aa'), [0, 2]); assert.deepEqual(findAll('abc', ''), []); assert.deepEqual(findAll('İİ x', 'x'), [3]);
   assert.equal(count("It's 6.30, नमस्ते well-known").words >= 4, true); assert.equal(count('').words, 0);
+});
+
+test('replacing one emoji with another never leaves half a character behind', () => {
+  const a = new Doc(), b = new Doc(); a.edit('a', 0, 0, 'x😀y').forEach((o) => b.apply(o));
+  const swap = (doc: Doc, s: string, next: string) => { const d = diff(doc.text(), next); return doc.edit(s, d.pos, d.del, d.text); };
+  const p = swap(a, 'a', 'x😁y'), q = swap(b, 'b', 'x😂y'); q.forEach((o) => a.apply(o)); p.forEach((o) => b.apply(o));
+  assert.equal(a.text(), b.text()); assert.ok(['x😁😂y', 'x😂😁y'].includes(a.text()), JSON.stringify(a.text()));
+  assert.deepEqual(diff('😀', '🨀'), { pos: 0, del: 2, text: '🨀' }); // same second half, different first
+});
+
+test('restoring a long document still touches only the lines that changed', () => {
+  const lines = Array.from({ length: 2100 }, (_, k) => `line ${k}\n`), old = lines.join('');
+  lines[0] = 'first\n'; lines[2099] = 'last\n'; const now = lines.join(''), edits = diffLines(now, old); let s = now;
+  for (const d of edits) s = s.slice(0, d.pos) + d.text + s.slice(d.pos + d.del);
+  assert.equal(s, old); assert.ok(edits.reduce((n, d) => n + d.del, 0) < 20);
+});
+
+test('a line format starts at the line holding the caret, even an empty first one', () => {
+  assert.deepEqual(lineStarts('\nabc', 0, 0), [0]); assert.deepEqual(lineStarts('ab\ncd\nef', 1, 4), [0, 3]);
+  assert.deepEqual(lineStarts('ab\ncd', 3, 3), [3]); assert.deepEqual(lineStarts('ab\ncd', 0, 3), [0]); assert.deepEqual(lineStarts('', 0, 0), [0]);
 });

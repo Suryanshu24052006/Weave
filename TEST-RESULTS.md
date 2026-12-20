@@ -2,7 +2,7 @@
 
 Run on 20 December 2026: Node 22.19, Windows 11 laptop (Intel i5-13450HX). Server and simulated people shared the laptop.
 
-## Tests: 40 of 40 pass
+## Tests: 51 of 51 pass
 
 `npm test`. Start with `test/samples.test.ts`: short worked examples of merging.
 
@@ -16,12 +16,15 @@ Run on 20 December 2026: Node 22.19, Windows 11 laptop (Intel i5-13450HX). Serve
 - losing access or closing the document cannot strand a batch
 - a single replica behaves exactly like a string
 - replicas converge when operations arrive shuffled, duplicated and late (500 random runs)
-- text typed at the same spot by two people is never interleaved
+- two words typed at the same spot are never mixed together
 - a snapshot restores the same document and keeps merging
 - anchors follow the text when others edit before them
 - diff finds the edit, using the caret when letters repeat
 - restoring an old version leaves unchanged lines, and their authors, alone
 - find treats symbols as plain text, and words are counted in any script
+- replacing one emoji with another never leaves half a character behind
+- restoring a long document still touches only the lines that changed
+- a line format starts at the line holding the caret, even an empty first one
 - sample: two people edit different words while apart
 - sample: one person deletes a sentence while another adds to it
 - sample: the same edit arriving twice counts once
@@ -41,11 +44,19 @@ Run on 20 December 2026: Node 22.19, Windows 11 laptop (Intel i5-13450HX). Serve
 - one person cannot flood the API
 - a small message cannot order a huge amount of work, or reuse an id for new text
 - writing helper: hidden without a key, editors only, and the key never leaves the server
+- a removed or demoted person cannot get back in with an old link
+- signing out cuts off open documents, but only for that sign-in
+- one person cannot open endless connections, or send huge cursors
 - letters typed in a row travel as one operation
 - undoing and redoing a very large delete still syncs
 - undo keeps working back through a delete
 - a crash between sending and saving loses nothing
 - a refused edit is handed back, and the copy recovers
+- each person sees the other's caret where it was put, and never their own
+- signing out forgets this device's copies, and what is written afterwards is still kept
+- replacing thousands of matches is quick, and one undo puts them back
+- losing access while offline hands back the unsent text, and says which kind of loss it was
+- undo pressed while viewing only does not use up the step
 
 ## Document speed
 
@@ -74,9 +85,53 @@ snapshot: in-order 98 KB against a 4080 KB log; random 1046 KB against 4023 KB
 
 **Cost.** Waiting for a batch adds delay in a medium-sized room: at 25 people the median went from about 3 ms to about 18 ms.
 
-### After: five runs in a row
+### After: five runs in a row on the released code
 
-Every copy was identical in every run.
+Every copy was identical in every run. The 100 people are spread over five accounts, because one account may hold at most 20 connections.
+
+```
+people | edits saved | deliveries/s | p50 ms | p95 ms | p99 ms | same text
+    10 |         320 |          401 |    2.7 |    4.9 |   16.8 | yes
+    25 |         800 |        2,495 |   18.8 |   49.8 |   63.7 | yes
+    50 |        1600 |        9,973 |   33.0 |   66.9 |   97.1 | yes
+   100 |        3200 |       39,703 |   60.9 |  113.6 |  157.2 | yes
+```
+
+```
+people | edits saved | deliveries/s | p50 ms | p95 ms | p99 ms | same text
+    10 |         320 |          401 |    2.8 |    4.5 |    9.5 | yes
+    25 |         800 |        2,496 |   17.8 |   41.2 |   51.1 | yes
+    50 |        1600 |        9,968 |   31.0 |   62.9 |   78.3 | yes
+   100 |        3200 |       39,582 |   50.1 |   94.6 |  123.6 | yes
+```
+
+```
+people | edits saved | deliveries/s | p50 ms | p95 ms | p99 ms | same text
+    10 |         320 |          401 |    2.7 |    5.7 |   21.0 | yes
+    25 |         800 |        2,492 |   18.5 |   49.6 |   56.4 | yes
+    50 |        1600 |        9,900 |   31.3 |   65.3 |   80.7 | yes
+   100 |        3200 |       39,747 |   57.6 |  103.1 |  126.3 | yes
+```
+
+```
+people | edits saved | deliveries/s | p50 ms | p95 ms | p99 ms | same text
+    10 |         320 |          400 |    2.8 |   15.5 |   18.2 | yes
+    25 |         800 |        2,493 |   18.7 |   61.1 |  217.9 | yes
+    50 |        1600 |        9,952 |   32.2 |   66.2 |   90.2 | yes
+   100 |        3200 |       39,810 |   58.1 |  110.4 |  136.5 | yes
+```
+
+```
+people | edits saved | deliveries/s | p50 ms | p95 ms | p99 ms | same text
+    10 |         320 |          400 |    2.7 |    4.9 |   16.9 | yes
+    25 |         800 |        2,488 |   17.9 |   48.5 |   55.4 | yes
+    50 |        1600 |        9,944 |   32.1 |   65.8 |   86.0 | yes
+   100 |        3200 |       39,657 |   53.5 |   97.3 |  121.2 | yes
+```
+
+### After: five earlier runs with the same batching
+
+All 100 people used one account. Every copy was identical in every run.
 
 ```
 people | edits saved | deliveries/s | p50 ms | p95 ms | p99 ms | same text

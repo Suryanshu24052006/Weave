@@ -14,11 +14,11 @@ Several people can edit one document at once. Anyone can lose their connection, 
 
 | | |
 |---|---|
-| **Status** | Version 1.0, complete and deployed. 40 tests pass on every push |
+| **Status** | Version 1.0, complete and deployed. 51 tests pass on every push |
 | **Stack** | TypeScript, React, Node.js, WebSockets, SQLite, IndexedDB |
 | **Runtime dependencies** | `react`, `react-dom`, `ws`. No CRDT or editor library |
-| **Correctness** | 500 random runs of four replicas with shuffled, duplicated and delayed operations all converge. 40 tests in total |
-| **Load** | 100 people typing in one document: 39,500 deliveries/s, p95 under 200 ms in five runs out of five, every copy identical (local test). [All runs, good and bad](TEST-RESULTS.md) |
+| **Correctness** | 500 random runs of four replicas with shuffled, duplicated and delayed operations all converge. 51 tests in total |
+| **Load** | 100 people typing in one document: 39,500 deliveries/s, p95 under 200 ms in ten runs out of ten, every copy identical (local test). [All runs, good and bad](TEST-RESULTS.md) |
 
 ## Try it
 
@@ -42,7 +42,7 @@ Press **Try it without an account**, then open the same address in a second wind
 - **Writing helper** (optional, uses Google Gemini): fix grammar, shorten, continue, summarise, or list to-dos. You see the suggestion first. Accepting it is an ordinary edit, so it merges and undoes like typing.
 - **History** replays the document at any edit, and can restore it. Lines that did not change keep their authors.
 - **Undo** reverses only your own edits, even after others have typed inside them.
-- **Accounts and sharing** with owner, editor and viewer roles, invite links, and immediate removal.
+- **Accounts and sharing** with owner, editor and viewer roles, invite links, and immediate removal, which also turns off old links.
 
 | Templates | Dark theme |
 |---|---|
@@ -121,12 +121,21 @@ The fix has two halves. Each load now writes under a new site id, so ids are nev
 | One server process | Each document has a single order, with no coordination | To scale out, documents must be routed to processes by id |
 | Plain text | Keeps the merge easy to verify | No rich formatting |
 
+### Known limits
+
+- A document can hold 500,000 characters over its whole life, **deleted ones included**. After that it accepts no new text. Fixing this needs a way to drop old tombstones safely.
+- Two people who each type *backwards* at the same spot, always inserting in front of their last letter, can get their letters mixed. Normal typing does not do this.
+- Guest accounts and their documents are never cleaned up.
+- Registering with an address that already has an account says so, which reveals that the account exists.
+- The interface has no automated browser tests.
+
 ### Security
 
 - Passwords use scrypt. Session and invite tokens are stored only as hashes.
 - Cookies are `HttpOnly` and `SameSite=Strict`. The origin is checked on writes and on WebSocket upgrades.
 - The server checks every operation: shape, size, authorship, and that it refers to real text. Nobody can write as someone else.
-- Sign-in attempts, API requests and socket messages are rate limited, and slow readers are disconnected.
+- Sign-in attempts, API requests and socket messages are rate limited, one person can hold at most 20 connections, and slow readers are disconnected.
+- Signing out closes that sign-in's open documents on the server.
 
 ## Measurements
 
@@ -136,10 +145,10 @@ Windows 11 laptop, Node 22.19. The load generator and the server share the machi
 
 | People | Edits saved | Deliveries/s | p50 | p95 | p99 | Same text |
 |---:|---:|---:|---:|---:|---:|:---:|
-| 10 | 320 | 400 | 3.1 ms | 5.5 ms | 36.5 ms | yes |
-| 25 | 800 | 2,487 | 18.8 ms | 50.2 ms | 62.3 ms | yes |
-| 50 | 1,600 | 9,933 | 32.6 ms | 68.2 ms | 94.9 ms | yes |
-| 100 | 3,200 | 39,556 | 56.7 ms | 181.6 ms | 294.5 ms | yes |
+| 10 | 320 | 400 | 2.8 ms | 15.5 ms | 21.0 ms | yes |
+| 25 | 800 | 2,488 | 18.8 ms | 61.1 ms | 217.9 ms | yes |
+| 50 | 1,600 | 9,900 | 33.0 ms | 66.9 ms | 97.1 ms | yes |
+| 100 | 3,200 | 39,582 | 60.9 ms | 113.6 ms | 157.2 ms | yes |
 
 Each cell is the **worst** of five runs in a row. Before the server batched its messages, 100 people pushed the delay to a minute. The cause, the fix and every run are in [TEST-RESULTS.md](TEST-RESULTS.md).
 
@@ -155,11 +164,11 @@ Each cell is the **worst** of five runs in a row. Before the server batched its 
 ## Tests
 
 ```bash
-npm test           # 40 tests
+npm test           # 51 tests
 npm run typecheck
 ```
 
-They cover convergence, batching, offline merging, lost confirmations, forged operations, permissions, restart recovery, history and rate limits. `test/session.test.ts` runs the browser's own sync code against a real server, including crashes, undo and refused edits. The visual interface was checked in a real browser but has no automated tests yet.
+They cover convergence, batching, offline merging, lost confirmations, forged operations, permissions, restart recovery, history and rate limits. `test/session.test.ts` runs the browser's own sync code against a real server, including crashes, undo, signing out and refused edits. The visual interface was checked in a real browser but has no automated tests yet.
 
 ## Code map
 

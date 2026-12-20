@@ -1,4 +1,4 @@
-import { Doc, opKey, type Id, type Op, type Range, type Snapshot } from '../../shared/crdt.ts';
+import { Doc, opKey, type Edit, type Id, type Op, type Range, type Snapshot } from '../../shared/crdt.ts';
 import { LIMITS, type ClientMsg, type Peer, type Role, type ServerMsg } from '../../shared/protocol.ts';
 import { api, HttpError } from './api.ts';
 
@@ -18,6 +18,10 @@ async function table<T>(mode: IDBTransactionMode, run: (s: IDBObjectStore) => ID
   const db = await database; if (!db) return undefined;
   return new Promise((done) => { const r = run(db.transaction('docs', mode).objectStore('docs')); r.onsuccess = () => done(r.result); r.onerror = () => done(undefined); });
 }
+/** How many edits on this device no server has confirmed yet. */
+export async function unsentEdits() { return ((await table<Saved[]>('readonly', (s) => s.getAll())) ?? []).reduce((n, d) => n + d.pending.length, 0); }
+/** Empties the table. Deleting the whole database would wait for this tab to close, and then take later work with it. */
+export const forget = () => table('readwrite', (s) => s.clear());
 /** Holds a named lock for the life of the tab. Resolves to a release function, or null if another tab has it. */
 const hold = (name: string) => new Promise<(() => void) | null>((done) => {
   if (!navigator.locks) return done(null);
@@ -27,7 +31,7 @@ const hold = (name: string) => new Promise<(() => void) | null>((done) => {
 /** One open document: the local copy, the outbox, and the connection that keeps them in step with the server. */
 export class Session {
   doc = new Doc(); seq = 0; pending: Op[] = []; peers = new Map<string, Peer>();
-  role: Role = 'viewer'; status: Status = 'connecting'; notice = ''; rescued = ''; loaded = false; manual = false; version = 0;
+  role: Role = 'viewer'; status: Status = 'connecting'; notice = ''; rescued = ''; loaded = false; manual = false; signedOut = false; version = 0;
   selection: { a: Id | null; h: Id | null } = { a: null, h: null };
   site: string;
   private id: string; private uid: string;
@@ -91,7 +95,9 @@ export class Session {
     if (this.manual) return;
     try { await api('GET', `/docs/${this.id}`); } catch (e) {
       // The server answered and said no: access is gone, so trying again would never help.
-      if (e instanceof HttpError && (e.status === 404 || e.status === 401)) { this.status = 'gone'; return this.changed(); }
+      if (e instanceof HttpError && (e.status === 404 || e.status === 401)) {
+        this.status = 'gone'; this.signedOut = e.status === 401; this.rescued = this.unsentText(); return this.changed();
+      }
     }
     // Spread reconnects out, so a restarted server is not hit by everyone at once.
     this.soon('retry', Math.min(15_000, 400 * 2 ** this.tries++) * (0.5 + Math.random()), this.connect);
@@ -130,10 +136,11 @@ export class Session {
     else if (m.t === 'cursors') { for (const p of m.peers) if (p.site !== this.site) this.peers.set(p.site, p); }
     else if (m.t === 'leave') this.peers.delete(m.site);
   }
+  private unsentText() { return this.pending.map((op) => ('i' in op ? op.i[1] : '')).join(''); }
   /** The server refused an edit, so this copy can no longer be trusted. Hand back the unsent text and start again from the server's. */
   private refused(reason: string) {
     this.notice = `Some edits were not accepted: ${reason}`;
-    this.rescued = this.pending.map((op) => ('i' in op ? op.i[1] : '')).join('');
+    this.rescued = this.unsentText();
     this.pending = []; this.unsent = []; this.undoStack = []; this.redoStack = []; this.alias.clear(); this.seq = 0; this.doc = new Doc(); this.loaded = false;
     const ws = this.ws; this.ws = null; ws?.close(); this.peers.clear(); this.status = 'connecting'; this.soon('retry', 100, this.connect);
   }
@@ -167,14 +174,20 @@ export class Session {
   }
 
   get canEdit() { return this.loaded && this.role !== 'viewer' && this.status !== 'gone'; }
-  edit(pos: number, del: number, text: string) {
-    if (!this.canEdit || (!del && !text)) return;
-    const removed = this.doc.text().slice(pos, pos + del), left = this.doc.anchor(pos), undo: Inverse[] = [], ops: Op[] = [];
-    if (del) { const cut = this.doc.edit(this.site, pos, del, ''); ops.push(...cut); undo.push({ left, text: removed, ids: cut.flatMap((op) => ('d' in op ? op.d : [])) }); }
-    for (let at = 0; at < text.length; at += 10_000) {
-      const part = text.slice(at, at + 10_000), op = this.doc.edit(this.site, pos + at, 0, part);
-      ops.push(...op); undo.push({ ranges: [[this.site, op[0].c, part.length]] });
+  edit(pos: number, del: number, text: string) { this.editAll([{ pos, del, text }]); }
+  /** Many replacements as one step. They run from the end of the text to the start, so no edit moves the ones still to come. */
+  editAll(edits: Edit[]) {
+    if (!this.canEdit) return;
+    const whole = this.doc.text(), undo: Inverse[] = [], ops: Op[] = [];
+    for (const { pos, del, text } of edits) {
+      const left = this.doc.anchor(pos);
+      if (del) { const cut = this.doc.edit(this.site, pos, del, ''); ops.push(...cut); undo.push({ left, text: whole.slice(pos, pos + del), ids: cut.flatMap((op) => ('d' in op ? op.d : [])) }); }
+      for (let at = 0; at < text.length; at += 10_000) {
+        const part = text.slice(at, at + 10_000), op = this.doc.edit(this.site, pos + at, 0, part);
+        ops.push(...op); undo.push({ ranges: [[this.site, op[0].c, part.length]] });
+      }
     }
+    if (!ops.length) return;
     // Typing without a pause is undone as one step.
     if (Date.now() - this.lastEdit < 700 && this.undoStack.length) this.undoStack[this.undoStack.length - 1].push(...undo); else this.undoStack.push(undo);
     this.lastEdit = Date.now(); this.redoStack = []; this.queue(ops);
@@ -188,7 +201,7 @@ export class Session {
   }
   /** Undoes only your own edits. Other people's text stays, even where it sits inside yours. */
   undo(redo = false) {
-    const step = (redo ? this.redoStack : this.undoStack).pop(); if (!step || !this.canEdit) return;
+    const step = this.canEdit && (redo ? this.redoStack : this.undoStack).pop(); if (!step) return;
     const back: Inverse[] = [], ops: Op[] = []; let caret: Id | null = null;
     for (const inv of step.reverse()) {
       if ('ranges' in inv) {

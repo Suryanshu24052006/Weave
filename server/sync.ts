@@ -15,7 +15,7 @@ type Room = { id: string; doc: Doc; seq: number; conns: Set<Conn>; ops: [number,
 const BATCH_MS = 10, REST = 3;
 
 const int = (n: unknown): n is number => Number.isSafeInteger(n) && (n as number) > 0;
-const isId = (x: any): x is Id => Array.isArray(x) && x.length === 2 && typeof x[0] === 'string' && int(x[1]);
+const isId = (x: any): x is Id => Array.isArray(x) && x.length === 2 && typeof x[0] === 'string' && x[0].length <= 64 && int(x[1]);
 const isRange = (x: any): x is Range => Array.isArray(x) && x.length === 3 && typeof x[0] === 'string' && int(x[1]) && int(x[2]) && x[2] <= LIMITS.size;
 
 /** Why an operation must be refused, or null. The server never trusts a client to be well behaved. */
@@ -50,7 +50,7 @@ export class Sync {
     const conn: Conn = { ws, user, role, peer: null, tokens: 100, at: Date.now() };
     room.conns.add(conn);
     ws.on('message', (raw) => {
-      if (this.rooms.get(id) !== room) return; // dropped: this socket is already closing
+      if (this.rooms.get(id) !== room || ws.readyState !== ws.OPEN) return; // already cut off, so nothing more counts
       let m: ClientMsg;
       try { m = JSON.parse(String(raw)); } catch { return ws.close(1007, 'bad json'); }
       if (!this.allow(conn)) return ws.close(1013, 'slow down');
@@ -157,7 +157,7 @@ export class Sync {
   refresh(id: string, uid: string) {
     const room = this.rooms.get(id); if (!room) return;
     this.flush(room); // so they hear that their last edits were saved
-    for (const c of room.conns) if (c.user.id === uid) { c.role = 'viewer'; c.ws.close(4001, 'access changed'); }
+    for (const c of room.conns) if (c.user.id === uid) c.ws.close(4001, 'access changed');
   }
   drop(id: string, code = 4004, why = 'document deleted') {
     const room = this.rooms.get(id); this.rooms.delete(id); clearTimeout(room?.timer);

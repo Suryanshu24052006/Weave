@@ -220,27 +220,39 @@ export class Doc {
   }
 }
 
-/** The single replacement that turns `a` into `b`. `caret` settles ambiguous cases such as typing "l" in "hello". */
-export function diff(a: string, b: string, caret = b.length) {
+export type Edit = { pos: number; del: number; text: string };
+const opens = (c: number) => c >= 0xd800 && c <= 0xdbff, closes = (c: number) => c >= 0xdc00 && c <= 0xdfff;
+/**
+ * The single replacement that turns `a` into `b`. `caret` settles ambiguous cases such as typing "l" in "hello".
+ * It never cuts an emoji in half: if two people each swapped one half, the merge would be left with a broken character.
+ */
+export function diff(a: string, b: string, caret = b.length): Edit {
   const max = Math.min(a.length, b.length);
   let end = 0;
   while (end < max && end < b.length - caret && a[a.length - 1 - end] === b[b.length - 1 - end]) end++;
   let start = 0;
   while (start < max - end && a[start] === b[start]) start++;
   while (end < max - start && a[a.length - 1 - end] === b[b.length - 1 - end]) end++;
+  if (start && opens(a.charCodeAt(start - 1))) start--;
+  if (end && closes(a.charCodeAt(a.length - end))) end--;
   return { pos: start, del: a.length - start - end, text: b.slice(start, b.length - end) };
 }
 
 /** Line-by-line replacements that turn `a` into `b`, last first so earlier positions stay valid. Unchanged lines keep their authors. */
-export function diffLines(a: string, b: string): { pos: number; del: number; text: string }[] {
-  const x = a.split(/(?<=\n)/), y = b.split(/(?<=\n)/), w = y.length + 1;
-  if (x.length * y.length > 4_000_000) return [diff(a, b)];
+export function diffLines(a: string, b: string): Edit[] {
+  const x = a.split(/(?<=\n)/), y = b.split(/(?<=\n)/); let pos = 0;
+  // Lines shared at the start and end need no table, which matters in a long document.
+  while (x.length && y.length && x[x.length - 1] === y[y.length - 1]) { x.pop(); y.pop(); }
+  let head = 0; while (head < x.length && head < y.length && x[head] === y[head]) pos += x[head++].length;
+  x.splice(0, head); y.splice(0, head);
+  const w = y.length + 1;
+  if (x.length * y.length > 25_000_000) return [diff(a, b)];
   // same[i * w + j] is the most lines that x from i and y from j have in common.
-  const same = new Uint32Array((x.length + 1) * w);
+  const same = new Uint16Array((x.length + 1) * w);
   for (let i = x.length - 1; i >= 0; i--) for (let j = y.length - 1; j >= 0; j--)
     same[i * w + j] = x[i] === y[j] ? same[(i + 1) * w + j + 1] + 1 : Math.max(same[(i + 1) * w + j], same[i * w + j + 1]);
-  const out: { pos: number; del: number; text: string }[] = [];
-  let i = 0, j = 0, pos = 0;
+  const out: Edit[] = [];
+  let i = 0, j = 0;
   while (i < x.length || j < y.length) {
     if (i < x.length && j < y.length && x[i] === y[j]) { pos += x[i].length; i++; j++; continue; }
     let cut = '', add = '';

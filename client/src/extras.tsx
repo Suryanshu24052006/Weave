@@ -1,4 +1,5 @@
 import { useState, type ReactNode, type RefObject } from 'react';
+import { lineStarts } from '../../shared/text.ts';
 import type { Session } from './session.ts';
 
 export const TEMPLATES = [
@@ -18,12 +19,11 @@ export function Theme() {
 export function Format({ session, box }: { session: Session; box: RefObject<HTMLTextAreaElement | null> }) {
   const wrap = (mark: string) => {
     const el = box.current!, { selectionStart: a, selectionEnd: b } = el;
-    session.edit(b, 0, mark); session.edit(a, 0, mark); session.select(a + mark.length, b + mark.length);
+    session.editAll([{ pos: b, del: 0, text: mark }, { pos: a, del: 0, text: mark }]); session.select(a + mark.length, b + mark.length);
   };
   const lines = (mark: string) => {
-    const el = box.current!, { selectionStart: a, selectionEnd: b, value } = el, starts = [value.lastIndexOf('\n', a - 1) + 1];
-    for (let k = value.indexOf('\n', a); k >= 0 && k + 1 < b; k = value.indexOf('\n', k + 1)) if (k >= a) starts.push(k + 1);
-    for (const at of [...starts].reverse()) session.edit(at, 0, mark);
+    const el = box.current!, { selectionStart: a, selectionEnd: b, value } = el, starts = lineStarts(value, a, b);
+    session.editAll(starts.map((pos) => ({ pos, del: 0, text: mark })).reverse());
     session.select(a + mark.length, b + mark.length * starts.length);
   };
   const tools: [string, string, () => void][] = [['Bold', 'b', () => wrap('**')], ['Italic', 'i', () => wrap('*')], ['Code', 'c', () => wrap('`')], ['Heading', 'h', () => lines('## ')], ['List', 'l', () => lines('- ')], ['Checklist', 't', () => lines('- [ ] ')], ['Quote', 'q', () => lines('> ')]];

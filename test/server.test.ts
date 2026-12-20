@@ -154,3 +154,33 @@ test('writing helper: hidden without a key, editors only, and the key never leav
   assert.equal((await ask({ action: 'fix', text: 'x' })).status, 429); assert.equal(seen.length, 2);
   await app.close(); await start(); fake.close(); fake.closeAllConnections();
 });
+
+test('a removed or demoted person cannot get back in with an old link', async () => {
+  const { ann, bob, id } = await shared('editor');
+  const link = async (role: string) => (await call(base, 'POST', `/docs/${id}/invites`, { role }, ann.cookie)).body.token as string;
+  const use = async (token: string) => (await call(base, 'POST', `/join/${token}`, {}, bob.cookie)).status;
+  const role = async () => (await call(base, 'GET', `/docs/${id}`, undefined, bob.cookie)).body.role;
+  const edit = await link('editor'), view = await link('viewer');
+  await call(base, 'PATCH', `/docs/${id}/members/${bob.id}`, { role: 'viewer' }, ann.cookie);
+  assert.equal(await use(edit), 404); assert.equal(await role(), 'viewer'); assert.equal(await use(view), 200); assert.equal(await role(), 'viewer');
+  await call(base, 'DELETE', `/docs/${id}/members/${bob.id}`, undefined, ann.cookie);
+  assert.equal(await use(view), 404); assert.equal(await role(), undefined);
+  assert.equal(await use(await link('editor')), 200); assert.equal(await role(), 'editor'); // a new link still works
+});
+
+test('signing out cuts off open documents, but only for that sign-in', async () => {
+  const s = await shared('editor'), [a, b] = await both(s); b.edit(0, 0, 'hi'); await until(() => a.doc.text() === 'hi', 'sync');
+  await call(base, 'POST', '/logout', {}, s.bob.cookie); b.edit(0, 0, 'late ');
+  await until(() => b.closed === 4001, 'cut off'); a.edit(2, 0, '!'); await until(() => !a.pending.length, 'saved');
+  assert.equal(a.doc.text(), 'hi!'); assert.equal(a.closed, 0); a.ws.close();
+});
+
+test('one person cannot open endless connections, or send huge cursors', async () => {
+  const s = await shared('viewer'), [a, b] = await both(s); const more: Client[] = [];
+  for (let k = 0; k < 25; k++) more.push(await new Client(base, s.id, s.bob.cookie, `${s.bob.id}.m${k}`).open());
+  assert.equal(more.filter((c) => c.ready).length, 19); assert.equal(a.closed, 0);
+  const seen: string[] = []; a.ws.on('message', (raw) => seen.push(String(raw)));
+  b.send({ t: 'cursor', a: ['x'.repeat(100_000), 1], h: null }); b.send({ t: 'cursor', a: ['ok', 7], h: null });
+  await until(() => seen.some((m) => m.includes('["ok",7]')), 'the good cursor'); assert.ok(seen.every((m) => m.length < 1000));
+  for (const c of [a, b, ...more]) c.ws.close();
+});

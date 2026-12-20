@@ -92,7 +92,11 @@ export function createApp(opt: Options) {
     if (!user) throw new Fail(401, 'Sign in to continue.');
     limit(req, `user:${user.id}`, 600);
     if (area === 'me') return { user };
-    if (area === 'logout' && method === 'POST') { store.endSession(token(req)!); res.setHeader('Set-Cookie', cookie('', 0)); return { ok: true }; }
+    if (area === 'logout' && method === 'POST') {
+      const gone = token(req)!; store.endSession(gone);
+      for (const ws of wss.clients) if (owner.get(ws)?.token === gone) ws.close(4001, 'signed out');
+      res.setHeader('Set-Cookie', cookie('', 0)); return { ok: true };
+    }
     if (area === 'join' && method === 'POST' && id) {
       const joined = store.acceptInvite(id, user.id);
       if (!joined) throw new Fail(404, 'This invite link is wrong or has expired.');
@@ -180,7 +184,7 @@ export function createApp(opt: Options) {
   });
 
   const wss = new WebSocketServer({ noServer: true, maxPayload: LIMITS.message });
-  const alive = new WeakSet<WebSocket>();
+  const alive = new WeakSet<WebSocket>(), owner = new WeakMap<WebSocket, { token: string; uid: string }>();
   server.on('upgrade', (req, socket, head) => {
     const no = (line: string) => { socket.write(`HTTP/1.1 ${line}\r\nConnection: close\r\n\r\n`); socket.destroy(); };
     // Browsers send cookies on cross-site sockets, so the origin has to be checked here too.
@@ -188,9 +192,11 @@ export function createApp(opt: Options) {
     const id = /^\/ws\/([\w-]+)$/.exec(req.url ?? '')?.[1], user = store.userFor(token(req)), role = id && user && store.role(id, user.id);
     if (!user) return no('401 Unauthorized');
     if (!role) return no('404 Not Found');
-    wss.handleUpgrade(req, socket, head, (ws) => { alive.add(ws); ws.on('pong', () => alive.add(ws)); sync.connect(ws, user, role, id!); });
+    let open = 0; for (const ws of wss.clients) if (owner.get(ws)?.uid === user.id) open++;
+    if (open >= LIMITS.sockets) return no('429 Too Many Requests');
+    wss.handleUpgrade(req, socket, head, (ws) => { alive.add(ws); owner.set(ws, { token: token(req)!, uid: user.id }); ws.on('pong', () => alive.add(ws)); sync.connect(ws, user, role, id!); });
   });
-  const beat = setInterval(() => { for (const ws of wss.clients) { if (!alive.delete(ws)) ws.terminate(); else ws.ping(); } }, 30_000);
+  const beat = setInterval(() => { for (const ws of wss.clients) { if (!alive.delete(ws)) ws.terminate(); else if (!store.userFor(owner.get(ws)?.token)) ws.close(4001, 'signed out'); else ws.ping(); } }, 30_000);
   beat.unref();
 
   return {
