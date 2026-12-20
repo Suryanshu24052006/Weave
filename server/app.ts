@@ -35,12 +35,12 @@ export function createApp(opt: Options) {
     const fwd = opt.trustProxy ? String(req.headers['cf-connecting-ip'] ?? String(req.headers['x-forwarded-for'] ?? '').split(',').pop()).trim() : '';
     return fwd || req.socket.remoteAddress || '?';
   };
-  const limit = (req: IncomingMessage) => {
-    const now = Date.now(), key = ip(req);
+  const limit = (req: IncomingMessage, key = ip(req), max = opt.authLimit ?? 20) => {
+    const now = Date.now();
     if (hits.size > 10_000) for (const [k, v] of hits) if (v.until < now) hits.delete(k);
     let h = hits.get(key);
     if (!h || h.until < now) hits.set(key, (h = { n: 0, until: now + 60_000 }));
-    if (++h.n > (opt.authLimit ?? 20)) throw new Fail(429, 'Too many attempts. Try again in a minute.');
+    if (++h.n > max) throw new Fail(429, 'Too many requests. Try again in a minute.');
   };
   const token = (req: IncomingMessage) => /(?:^|;\s*)weave=([\w-]+)/.exec(req.headers.cookie ?? '')?.[1];
   const cookie = (value: string, age: number) => `weave=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${age}${opt.secure ? '; Secure' : ''}`;
@@ -89,6 +89,7 @@ export function createApp(opt: Options) {
 
     const user = store.userFor(token(req));
     if (!user) throw new Fail(401, 'Sign in to continue.');
+    limit(req, `user:${user.id}`, 600);
     if (area === 'me') return { user };
     if (area === 'logout' && method === 'POST') { store.endSession(token(req)!); res.setHeader('Set-Cookie', cookie('', 0)); return { ok: true }; }
     if (area === 'join' && method === 'POST' && id) {

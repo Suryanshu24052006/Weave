@@ -116,3 +116,10 @@ test('sign-in attempts are rate limited', async () => {
   for (let k = 0; k < 5; k++) codes.push((await call(url, 'POST', '/login', { email: 'a@b.c', password: 'nope' })).status);
   await tight.close(); assert.deepEqual(codes, [401, 401, 401, 429, 429]);
 });
+
+test('one person cannot flood the API', async () => {
+  const ann = await person('Ann'); const codes: number[] = [];
+  for (let k = 0; k < 13; k++) codes.push(...await Promise.all(Array.from({ length: 50 }, async () => (await call(base, 'GET', '/me', undefined, ann.cookie)).status)));
+  assert.equal(codes.filter((c) => c === 200).length, 600); assert.equal(codes.filter((c) => c === 429).length, 50);
+  assert.equal((await person('Bob')).cookie.startsWith('weave='), true); // others are unaffected
+});

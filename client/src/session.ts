@@ -2,7 +2,7 @@ import { Doc, opKey, type Id, type Op, type Range, type Snapshot } from '../../s
 import { LIMITS, type ClientMsg, type Peer, type Role, type ServerMsg } from '../../shared/protocol.ts';
 import { api, HttpError } from './api.ts';
 
-type Saved = { site: string; seq: number; snapshot: Snapshot; pending: Op[] };
+type Saved = { role: Role; site: string; seq: number; snapshot: Snapshot; pending: Op[] };
 type Inverse = { ranges: Range[] } | { left: Id | null; text: string };
 export type Status = 'connecting' | 'live' | 'offline' | 'gone';
 
@@ -31,7 +31,7 @@ export class Session {
   selection: { a: Id | null; h: Id | null } = { a: null, h: null };
   site: string;
   private id: string; private uid: string;
-  private ws: WebSocket | null = null; private unsent: Op[] = []; private inbox: ServerMsg[] = []; private paused = false;
+  private ws: WebSocket | null = null; private unsent: Op[] = []; private inbox: ServerMsg[] = []; private sent = new WeakSet<Op>(); private paused = false;
   private listeners = new Set<() => void>(); private undoStack: Inverse[][] = []; private redoStack: Inverse[][] = [];
   private lastEdit = 0; private tries = 0; private closed = false; private key = ''; private release: (() => void) | null = null;
   private timers: Record<string, ReturnType<typeof setTimeout> | undefined> = {};
@@ -53,7 +53,7 @@ export class Session {
       this.release = await hold(key); if (this.release) this.key = key;
     }
     const saved = this.key ? await table<Saved>('readonly', (s) => s.get(this.key)) : undefined;
-    if (saved) { this.site = saved.site; this.seq = saved.seq; this.doc = Doc.from(saved.snapshot); this.pending = saved.pending; this.loaded = saved.seq > 0; }
+    if (saved) { this.role = saved.role; this.site = saved.site; this.seq = saved.seq; this.doc = Doc.from(saved.snapshot); this.pending = saved.pending; this.pending.forEach((op) => this.sent.add(op)); this.loaded = saved.seq > 0; }
     await this.adopt();
     if (this.closed) return this.release?.();
     addEventListener('online', this.connect); addEventListener('pagehide', this.save);
@@ -73,7 +73,7 @@ export class Session {
     }
   }
   private save = async () => {
-    if (this.key) await table('readwrite', (s) => s.put({ site: this.site, seq: this.seq, snapshot: this.doc.snapshot(), pending: this.pending } satisfies Saved, this.key));
+    if (this.key) await table('readwrite', (s) => s.put({ role: this.role, site: this.site, seq: this.seq, snapshot: this.doc.snapshot(), pending: this.pending } satisfies Saved, this.key));
   };
 
   private connect = () => {
@@ -145,11 +145,18 @@ export class Session {
       if (ops.length && size > 60_000) break;
       ops.push(this.unsent.shift()!);
     }
+    for (const op of ops) this.sent.add(op);
     if (ops.length) this.send({ t: 'ops', ops });
     if (this.unsent.length) this.soon('flush', 40, this.flush);
   };
   private queue(ops: Op[]) {
-    this.pending.push(...ops); if (this.status === 'live') this.unsent.push(...ops);
+    for (const op of ops) {
+      // Letters typed in a row join into one operation. Never one that may have been sent: the server could already hold the short version.
+      const last = this.pending[this.pending.length - 1];
+      if (last && 'i' in last && 'i' in op && !this.sent.has(last) && last.s === op.s && last.c + last.i[1].length === op.c
+        && op.i[0]?.[0] === last.s && op.i[0][1] === op.c - 1 && last.i[1].length + op.i[1].length <= 10_000) { last.i[1] += op.i[1]; continue; }
+      this.pending.push(op); if (this.status === 'live') this.unsent.push(op);
+    }
     this.soon('flush', 40, this.flush); this.soon('save', 400, () => void this.save()); this.changed();
   }
 

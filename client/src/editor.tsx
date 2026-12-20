@@ -18,7 +18,7 @@ export function Editor({ id, uid, home }: { id: string; uid: string; home: () =>
 
 function Sheet({ id, uid, session, home }: { id: string; uid: string; session: Session; home: () => void }) {
   const version = useSyncExternalStore(session.subscribe, session.getVersion);
-  const [info, setInfo] = useState<Info | null>(null);
+  const [info, setInfo] = useState<Info | null>(() => JSON.parse(localStorage.getItem(`info/${uid}/${id}`) ?? 'null'));
   const [threads, setThreads] = useState(false);
   const [panel, setPanel] = useState<'share' | 'history' | null>(null);
   const [past, setPast] = useState<{ seq: number; text: string } | null>(null);
@@ -29,7 +29,7 @@ function Sheet({ id, uid, session, home }: { id: string; uid: string; session: S
   // Names arrive with the document, and again whenever someone we have not met shows up.
   const uids = [...new Set([...spans.map((s) => s.s), ...session.peers.keys()].map((s) => s.slice(0, s.lastIndexOf('.'))))];
   const strangers = uids.filter((u) => !info?.authors.some((p) => p.id === u) && !info?.members.some((p) => p.id === u)).join();
-  const load = () => api<Info>('GET', `/docs/${id}`).then(setInfo, () => {});
+  const load = () => api<Info>('GET', `/docs/${id}`).then((i) => { setInfo(i); localStorage.setItem(`info/${uid}/${id}`, JSON.stringify(i)); }, () => {});
   useEffect(() => { void load(); }, [id, strangers, session.status]);
   const people = new Map<string, Person>();
   for (const p of [...(info?.members ?? []), ...(info?.authors ?? [])]) if (!people.has(p.id)) people.set(p.id, p);

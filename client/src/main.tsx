@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { api } from './api.ts';
+import { Demo } from './demo.tsx';
 import { Editor } from './editor.tsx';
 import './style.css';
 
@@ -23,7 +24,7 @@ function App() {
   if (!user) return <Welcome invited={!!invite} enter={(u, d) => { enter(u); if (d && !invite) go(`/d/${d}`); }} />;
   if (invite) return <Join token={invite} />;
   if (doc) return <Editor key={doc} id={doc} uid={user.id} home={() => go('/')} />;
-  return <Home user={user} leave={() => void api('POST', '/logout', {}).then(() => { localStorage.removeItem('me'); setUser(null); })} />;
+  return <Home user={user} leave={() => void api('POST', '/logout', {}).then(() => { localStorage.clear(); indexedDB.deleteDatabase('weave'); setUser(null); })} />;
 }
 
 function Join({ token }: { token: string }) {
@@ -41,32 +42,33 @@ function Welcome({ invited, enter }: { invited: boolean; enter: (u: User, doc?: 
   };
   return (
     <main className="welcome">
-      <section>
-        <p className="mark">Weave</p>
+      <div className="hero">
+        <header><p className="mark">Weave</p><a href="#account" onClick={() => setMode('login')}>Sign in</a></header>
         <h1>Write together, even when the connection drops.</h1>
-        <Cloth />
-        <p>Everyone has a full copy of the document and can always type. When copies meet again they merge into the same text, with every edit kept.</p>
+        <p className="lead">Everyone holds a full copy of the document and can always type. When the copies meet again, they merge into the same text.</p>
         <button className="main big" disabled={busy} onClick={() => void run('/guest', {})}>{invited ? 'Join as a guest' : 'Try it without an account'}</button>
-      </section>
-      <form onSubmit={(e) => { e.preventDefault(); void run(`/${mode}`, Object.fromEntries(new FormData(e.currentTarget))); }}>
-        <h2>{mode === 'register' ? 'Create an account' : 'Sign in'}</h2>
-        {mode === 'register' && <label>Name<input name="name" required maxLength={40} autoComplete="name" /></label>}
-        <label>Email<input name="email" type="email" required autoComplete="email" /></label>
-        <label>Password<input name="password" type="password" required minLength={mode === 'register' ? 8 : 1} autoComplete={mode === 'register' ? 'new-password' : 'current-password'} /></label>
         {error && <p className="error" role="alert">{error}</p>}
-        <button className="main" disabled={busy}>{mode === 'register' ? 'Create account' : 'Sign in'}</button>
-        <button type="button" className="plain" onClick={() => { setMode(mode === 'register' ? 'login' : 'register'); setError(''); }}>{mode === 'register' ? 'I already have an account' : 'I need an account'}</button>
-      </form>
+        <Demo />
+      </div>
+      <div className="below">
+        <dl>
+          <div><dt>Keep typing offline</dt><dd>Weave opens and saves with no network at all. Your edits are sent when you are back.</dd></div>
+          <div><dt>See whose thread is whose</dt><dd>Every character remembers its author, so you can colour the page by who wrote what.</dd></div>
+          <div><dt>Go back to any moment</dt><dd>Drag through the whole history and restore the version you want. Unchanged lines keep their authors.</dd></div>
+        </dl>
+        <form id="account" onSubmit={(e) => { e.preventDefault(); void run(`/${mode}`, Object.fromEntries(new FormData(e.currentTarget))); }}>
+          <h2>{mode === 'register' ? 'Create an account' : 'Sign in'}</h2>
+          {mode === 'register' && <label>Name<input name="name" required maxLength={40} autoComplete="name" /></label>}
+          <label>Email<input name="email" type="email" required autoComplete="email" /></label>
+          <label>Password<input name="password" type="password" required minLength={mode === 'register' ? 8 : 1} autoComplete={mode === 'register' ? 'new-password' : 'current-password'} /></label>
+          {error && <p className="error">{error}</p>}
+          <button className="main" disabled={busy}>{mode === 'register' ? 'Create account' : 'Sign in'}</button>
+          <button type="button" className="plain" onClick={() => { setMode(mode === 'register' ? 'login' : 'register'); setError(''); }}>{mode === 'register' ? 'I already have an account' : 'I need an account'}</button>
+        </form>
+      </div>
     </main>
   );
 }
-
-/** Three threads, separate on the left and one cloth on the right: what the merge does to three copies. */
-const Cloth = () => (
-  <svg className="cloth" viewBox="0 0 520 90" role="img" aria-label="Three separate threads joining into one cloth">
-    {['#27408b', '#b5382a', '#4d7a3a'].map((c, i) => <path key={c} d={`M0 ${12 + i * 33} C 130 ${12 + i * 33}, 150 ${78 - i * 33}, 250 ${78 - i * 33} S 350 ${36 + i * 9}, 400 ${36 + i * 9} H 520`} stroke={c} fill="none" strokeWidth="8" />)}
-  </svg>
-);
 
 function Home({ user, leave }: { user: User; leave: () => void }) {
   const [docs, setDocs] = useState<Row[] | null>(null), [error, setError] = useState('');
@@ -81,10 +83,11 @@ function Home({ user, leave }: { user: User; leave: () => void }) {
       {docs?.length === 0 && <p>Nothing here yet. Create a document, or open an invite link someone sent you.</p>}
       <ul className="docs">{docs?.map((d) => (
         <li key={d.id}><a href={`/d/${d.id}`} onClick={(e) => { if (e.metaKey || e.ctrlKey) return; e.preventDefault(); go(`/d/${d.id}`); }}><strong>{d.title}</strong><span>{new Date(d.updated).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}</span><span>{d.people === 1 ? 'Only you' : `${d.people} people`}</span></a>
-          {d.role === 'owner' && <button onClick={() => { if (confirm(`Delete "${d.title}" for everyone? This cannot be undone.`)) void api('DELETE', `/docs/${d.id}`).then(load); }}>Delete</button>}</li>
+          {d.role === 'owner' && <button aria-label={`Delete ${d.title}`} onClick={() => { if (confirm(`Delete "${d.title}" for everyone? This cannot be undone.`)) void api('DELETE', `/docs/${d.id}`).then(load); }}>Delete</button>}</li>
       ))}</ul>
     </main>
   );
 }
 
+if ('serviceWorker' in navigator) void navigator.serviceWorker.register('/sw.js').catch(() => {});
 createRoot(document.getElementById('root')!).render(<App />);

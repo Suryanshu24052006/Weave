@@ -1,8 +1,12 @@
 # Weave
 
+[![CI](https://github.com/Suryanshu24052006/Weave/actions/workflows/ci.yml/badge.svg)](https://github.com/Suryanshu24052006/Weave/actions/workflows/ci.yml)
+
 **A collaborative editor that keeps working offline, built on a CRDT written from scratch.**
 
 Several people can edit one document at once. Anyone can lose their connection, keep typing, and merge back later without conflicts or lost edits.
+
+![Landing page with a live merge demo](docs/landing.png)
 
 ![Three people's threads in one document](docs/editor.png)
 
@@ -18,6 +22,7 @@ Several people can edit one document at once. Anyone can lose their connection, 
 Needs Node.js 22.18 or newer.
 
 ```bash
+git clone https://github.com/Suryanshu24052006/Weave.git && cd Weave
 npm install
 npm run dev        # http://localhost:4100
 ```
@@ -26,8 +31,9 @@ Press **Try it without an account**, then open the same address in a second wind
 
 ## What it does
 
+- **A live demo on the landing page**: two real copies you can disconnect, edit and merge.
 - **Live editing** with named carets that stay attached to the text, not to an index.
-- **Offline work** stored in IndexedDB. It survives a reload or a closed tab, and is sent on reconnect.
+- **Offline work** stored in IndexedDB. A service worker keeps the app itself, so documents you have opened before open and stay editable with no connection.
 - **Threads** show who wrote each character.
 - **History** replays the document at any edit, and can restore it. Lines that did not change keep their authors.
 - **Undo** reverses only your own edits, even after others have typed inside them.
@@ -98,7 +104,7 @@ If a confirmation is lost, the client sends again. The server recognises the ope
 - Passwords use scrypt. Session and invite tokens are stored only as hashes.
 - Cookies are `HttpOnly` and `SameSite=Strict`. The origin is checked on writes and on WebSocket upgrades.
 - The server checks every operation: shape, size, authorship, and that it refers to real text. Nobody can write as someone else.
-- Sign-in attempts and socket messages are rate limited, and slow readers are disconnected.
+- Sign-in attempts, API requests and socket messages are rate limited, and slow readers are disconnected.
 
 ## Measurements
 
@@ -125,7 +131,7 @@ Windows 11 laptop, Node 22.19. The load generator and the server share the machi
 ## Tests
 
 ```bash
-npm test           # 16 tests
+npm test           # 17 tests
 npm run typecheck
 ```
 
