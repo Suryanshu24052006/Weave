@@ -30,5 +30,17 @@
     "@vitejs/plugin-react": "^6.3.1",
     "typescript": "^5.9.3",
     "vite": "^8.4.4"
-  }
+  },
+  "keywords": [
+    "crdt",
+    "collaborative-editor",
+    "offline-first",
+    "real-time",
+    "websocket",
+    "typescript",
+    "react",
+    "nodejs",
+    "sqlite",
+    "gemini-api"
+  ]
 }
