@@ -2,12 +2,13 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalS
 import { diff, diffLines } from '../../shared/crdt.ts';
 import type { Role } from '../../shared/protocol.ts';
 import { api } from './api.ts';
+import { Assist } from './assist.tsx';
 import { Format, Preview, Theme } from './extras.tsx';
 import { Session } from './session.ts';
 import { Facts, Find, Marks, type Search } from './tools.tsx';
 
 type Person = { id: string; name: string; role?: Role };
-type Info = { title: string; role: Role; members: Person[]; authors: Person[] };
+type Info = { title: string; assist?: boolean; role: Role; members: Person[]; authors: Person[] };
 type Sitting = { from: number; to: number; at: number; uid: string };
 const DYES = ['#27408b', '#b5382a', '#4d7a3a', '#8a3f86', '#a06f00', '#1f7a8c', '#7a4a2b'];
 const when = (t: number) => new Date(t).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
@@ -24,7 +25,7 @@ function Sheet({ id, uid, session, home }: { id: string; uid: string; session: S
   const [threads, setThreads] = useState(false);
   const [panel, setPanel] = useState<'share' | 'history' | null>(null);
   const [past, setPast] = useState<{ seq: number; text: string } | null>(null);
-  const [preview, setPreview] = useState(false), [focus, setFocus] = useState(false);
+  const [preview, setPreview] = useState(false), [focus, setFocus] = useState(false), [helping, setHelping] = useState(false);
   const [finding, setFinding] = useState(false), [search, setSearch] = useState<Search | null>(null);
   const box = useRef<HTMLTextAreaElement>(null);
   // A file opened from the documents page is written in as the first edit.
@@ -118,7 +119,9 @@ function Sheet({ id, uid, session, home }: { id: string; uid: string; session: S
         <div className="selvedge" aria-hidden="true">{[...share].map(([u, c]) => <span key={u} style={{ flexGrow: c, background: color(u) }} />)}</div>
         {threads && <p className="legend">{[...share].map(([u, c]) => <span key={u}><i style={{ background: color(u) }} />{nameOf(u)} {Math.round((c / text.length) * 100)}%</span>)}</p>}
         {!past && <div className="tools">{session.canEdit && !preview && <Format session={session} box={box} />}
+          {info?.assist && session.canEdit && !preview && <button aria-pressed={helping} onMouseDown={(e) => e.preventDefault()} onClick={() => setHelping(!helping)}>Writing helper</button>}
           <button aria-pressed={preview} onClick={() => { setPreview(!preview); setFinding(false); }}>{preview ? 'Back to writing' : 'Preview'}</button><button onClick={() => { setFocus(true); setPanel(null); setFinding(false); }}>Focus</button></div>}
+        {helping && info?.assist && session.canEdit && !past && !preview && !focus && <Assist id={id} session={session} close={() => setHelping(false)} />}
         {past ? <pre className="text past">{past.text || ' '}</pre> : preview ? <Preview text={text} /> : (
           <div className="stack">
             {search && search.hits.length > 0 && <Marks text={text} search={search} />}

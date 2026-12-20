@@ -1,5 +1,6 @@
 import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -131,4 +132,25 @@ test('a small message cannot order a huge amount of work, or reuse an id for new
   const [op] = b.edit(0, 0, 'real'); await until(() => !b.pending.length, 'saved');
   b.send({ t: 'ops', ops: [{ ...op, i: [null, 'fake'] }] }); await until(() => b.rejected.length === 2, 'refused again');
   a.ws.close(); b.ws.close();
+});
+
+test('writing helper: hidden without a key, editors only, and the key never leaves the server', async () => {
+  const seen: any[] = []; let answer: unknown = { status: 'completed', steps: [{ type: 'thought' }, { type: 'model_output', content: [{ type: 'text', text: 'Fixed text.' }] }] };
+  const fake = http.createServer(async (req, res) => { let s = ''; for await (const c of req) s += c; seen.push({ key: req.headers['x-goog-api-key'], ...JSON.parse(s) }); res.end(JSON.stringify(answer)); });
+  await new Promise<void>((done) => fake.listen(0, done));
+  const { ann, bob, id } = await shared('viewer'), plain = base;
+  assert.equal((await call(plain, 'GET', `/docs/${id}`, undefined, ann.cookie)).body.assist, false);
+  assert.equal((await call(plain, 'POST', `/docs/${id}/assist`, { action: 'fix', text: 'x' }, ann.cookie)).status, 404);
+  await app.close();
+  app = createApp({ dbPath: join(dir, 'db'), authLimit: 1000, gemini: { key: 'secret-test-key', url: `http://localhost:${(fake.address() as any).port}`, perDay: 2 } }); base = `http://localhost:${await app.listen(0)}`;
+  const ask = (b: unknown, cookie = ann.cookie) => call(base, 'POST', `/docs/${id}/assist`, b, cookie);
+  assert.equal((await ask({ action: 'fix', text: 'x' }, bob.cookie)).status, 403);
+  assert.equal((await ask({ action: 'constructor', text: 'x' })).status, 400); assert.equal((await ask({ action: 'fix', text: 'x'.repeat(4001) })).status, 400);
+  assert.equal(seen.length, 0);
+  const ok = await ask({ action: 'fix', text: 'Fixd text.' });
+  assert.deepEqual(ok.body, { text: 'Fixed text.' }); assert.equal(seen[0].key, 'secret-test-key'); assert.equal(seen[0].input, 'Fixd text.'); assert.equal(seen[0].store, false);
+  answer = { status: 'incomplete', steps: [{ type: 'model_output', content: [{ type: 'text', text: 'Cut o' }] }] };
+  const cut = await ask({ action: 'fix', text: 'x' }); assert.equal(cut.status, 502); assert.ok(!JSON.stringify(cut.body).includes('secret'));
+  assert.equal((await ask({ action: 'fix', text: 'x' })).status, 429); assert.equal(seen.length, 2);
+  await app.close(); await start(); fake.close(); fake.closeAllConnections();
 });

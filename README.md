@@ -4,6 +4,8 @@
 
 **A collaborative editor that keeps working offline, built on a CRDT written from scratch.**
 
+**[Open the live site](https://weave-majb.onrender.com)**. It sleeps when nobody is using it, so the first visit can take about a minute.
+
 Several people can edit one document at once. Anyone can lose their connection, reload, keep typing, and merge back later with no conflict to resolve.
 
 ![Landing page with a live merge demo](docs/landing.png)
@@ -14,7 +16,7 @@ Several people can edit one document at once. Anyone can lose their connection, 
 |---|---|
 | **Stack** | TypeScript, React, Node.js, WebSockets, SQLite, IndexedDB |
 | **Runtime dependencies** | `react`, `react-dom`, `ws`. No CRDT or editor library |
-| **Correctness** | 500 random runs of four replicas with shuffled, duplicated and delayed operations all converge. 24 tests in total |
+| **Correctness** | 500 random runs of four replicas with shuffled, duplicated and delayed operations all converge. 25 tests in total |
 | **Load** | 100 people typing in one document: 38,790 deliveries/s, p95 33.0 ms, every copy identical (local test) |
 
 ## Try it
@@ -36,6 +38,7 @@ Press **Try it without an account**, then open the same address in a second wind
 - **Offline work** stored in IndexedDB. A service worker keeps the app itself, so documents you have opened before open and stay editable with no connection.
 - **Threads** show who wrote what. Text that returns through undo is credited to whoever brought it back.
 - **Everyday tools**: templates, Markdown formatting and preview, focus mode, dark theme, find and replace, word count, opening text files, and download as `.txt` or `.md`.
+- **Writing helper** (optional, uses Google Gemini): fix grammar, shorten, continue, summarise, or list to-dos. You see the suggestion first. Accepting it is an ordinary edit, so it merges and undoes like typing.
 - **History** replays the document at any edit, and can restore it. Lines that did not change keep their authors.
 - **Undo** reverses only your own edits, even after others have typed inside them.
 - **Accounts and sharing** with owner, editor and viewer roles, invite links, and immediate removal.
@@ -45,6 +48,8 @@ Press **Try it without an account**, then open the same address in a second wind
 | ![Documents page with templates](docs/home.png) | ![Markdown preview in the dark theme](docs/dark.png) |
 
 ![Find and replace](docs/find.png)
+
+![Writing helper showing a suggestion before it is accepted](docs/helper.png)
 
 | History | Mobile |
 |---|---|
@@ -146,7 +151,7 @@ Windows 11 laptop, Node 22.19. The load generator and the server share the machi
 ## Tests
 
 ```bash
-npm test           # 24 tests
+npm test           # 25 tests
 npm run typecheck
 ```
 
@@ -161,9 +166,12 @@ They cover convergence, offline merging, lost confirmations, forged operations, 
 | `server/store.ts` | SQLite: log, snapshots, accounts, sharing |
 | `client/src/session.ts` | Offline outbox, reconnect, undo |
 | `client/src/editor.tsx` | Editor, carets, history, sharing |
+| `server/assist.ts` | The Gemini writing helper and its daily cap |
 | `client/src/demo.tsx` | The live merge demo on the landing page |
 
 ## Deploy
+
+To turn on the writing helper, set `GEMINI_API_KEY` on the server. The key is never sent to the browser. Requests are limited per person, per address and per day, and the editor says that the text goes to Google. `GEMINI_MODEL` picks a different model.
 
 `render.yaml` is a Render blueprint. Free instances have no permanent disk, so accounts and documents there are cleared on every restart or deploy. To keep them, attach a disk and point `DB_PATH` at it.
 

@@ -4,10 +4,11 @@ import { extname, join, normalize, sep } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { LIMITS } from '../shared/protocol.ts';
+import { ACTIONS, Assist, type Gemini } from './assist.ts';
 import { Store, type User } from './store.ts';
 import { Sync } from './sync.ts';
 
-export type Options = { dbPath: string; dist?: string; secure?: boolean; trustProxy?: boolean; authLimit?: number };
+export type Options = { dbPath: string; dist?: string; secure?: boolean; trustProxy?: boolean; authLimit?: number; gemini?: Gemini };
 class Fail extends Error { status: number; constructor(status: number, message: string) { super(message); this.status = status; } }
 const TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml' };
 const HEADERS = {
@@ -27,7 +28,7 @@ Turn on "Show threads" to see who wrote what. Open "History" to replay the docum
 `;
 
 export function createApp(opt: Options) {
-  const store = new Store(opt.dbPath), sync = new Sync(store);
+  const store = new Store(opt.dbPath), sync = new Sync(store), assist = opt.gemini && new Assist(opt.gemini);
   const hits = new Map<string, { n: number; until: number }>();
 
   const ip = (req: IncomingMessage) => {
@@ -109,7 +110,7 @@ export function createApp(opt: Options) {
     if (!role) throw new Fail(404, 'Document not found.');
     const ownerOnly = () => { if (role !== 'owner') throw new Fail(403, 'Only the owner can do that.'); };
     if (!sub) {
-      if (method === 'GET') return { ...store.docInfo(id), role };
+      if (method === 'GET') return { ...store.docInfo(id), role, assist: !!assist };
       if (method === 'PATCH') { if (role === 'viewer') throw new Fail(403, 'Viewers cannot rename.'); store.rename(id, text((await body(req)).title, 'Title', 1, 120)); return { ok: true }; }
       if (method === 'DELETE') { ownerOnly(); store.deleteDoc(id); sync.drop(id); return { ok: true }; }
     }
@@ -117,6 +118,19 @@ export function createApp(opt: Options) {
       if (arg === undefined) return { history: store.history(id) };
       if (!/^\d{1,12}$/.test(arg)) throw new Fail(400, 'Version must be a number.');
       const v = store.load(id, Number(arg)); return { seq: v.seq, text: v.doc.text() };
+    }
+    if (sub === 'assist' && method === 'POST') {
+      if (!assist) throw new Fail(404, 'The writing helper is not set up on this server.');
+      if (role === 'viewer') throw new Fail(403, 'Viewers cannot use the writing helper.');
+      const b = await body(req), action = String(b.action);
+      if (!Object.hasOwn(ACTIONS, action)) throw new Fail(400, 'Unknown action.');
+      if (typeof b.text !== 'string' || !b.text.trim() || b.text.length > LIMITS.assist) throw new Fail(400, `Text must be 1 to ${LIMITS.assist} characters.`);
+      // Guest accounts are free to make, so the address is limited as well as the user.
+      limit(req, `assist:${user.id}`, 8); limit(req, `assist:${ip(req)}`, 20);
+      if (assist.full()) throw new Fail(429, 'The writing helper has reached its limit for today.');
+      const out = await assist.ask(action, b.text);
+      if (out === null) throw new Fail(502, 'Gemini did not answer. Try again in a moment.');
+      return { text: out };
     }
     if (sub === 'invites' && method === 'POST') {
       ownerOnly(); const r = (await body(req)).role;
