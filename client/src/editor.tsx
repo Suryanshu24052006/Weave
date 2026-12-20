@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalS
 import { diff, diffLines } from '../../shared/crdt.ts';
 import type { Role } from '../../shared/protocol.ts';
 import { api } from './api.ts';
+import { Format, Preview, Theme } from './extras.tsx';
 import { Session } from './session.ts';
 import { Facts, Find, Marks, type Search } from './tools.tsx';
 
@@ -23,6 +24,7 @@ function Sheet({ id, uid, session, home }: { id: string; uid: string; session: S
   const [threads, setThreads] = useState(false);
   const [panel, setPanel] = useState<'share' | 'history' | null>(null);
   const [past, setPast] = useState<{ seq: number; text: string } | null>(null);
+  const [preview, setPreview] = useState(false), [focus, setFocus] = useState(false);
   const [finding, setFinding] = useState(false), [search, setSearch] = useState<Search | null>(null);
   const box = useRef<HTMLTextAreaElement>(null);
   // A file opened from the documents page is written in as the first edit.
@@ -49,7 +51,11 @@ function Sheet({ id, uid, session, home }: { id: string; uid: string; session: S
     const el = box.current; if (!el || el.value === text) return;
     const { a, h } = session.selection; el.value = text;
     el.setSelectionRange(session.doc.position(a), session.doc.position(h));
-  }, [text, past]);
+  }, [text, past, preview]);
+  useEffect(() => {
+    const leave = (e: KeyboardEvent) => e.key === 'Escape' && setFocus(false);
+    addEventListener('keydown', leave); return () => removeEventListener('keydown', leave);
+  }, []);
   useEffect(() => {
     const track = () => { const el = box.current; if (el && document.activeElement === el && el.value === session.doc.text()) session.select(el.selectionStart, el.selectionEnd); };
     document.addEventListener('selectionchange', track); return () => document.removeEventListener('selectionchange', track);
@@ -87,7 +93,8 @@ function Sheet({ id, uid, session, home }: { id: string; uid: string; session: S
 
   if (session.status === 'gone') return <main className="empty"><h1>This document is not available</h1><p>It was deleted, or you no longer have access to it.</p><button className="main" onClick={home}>Back to your documents</button></main>;
   return (
-    <div className="desk">
+    <div className={`desk${focus ? ' focus' : ''}`}>
+      {focus && <button className="leave" onClick={() => setFocus(false)}>Leave focus</button>}
       <header className="bar">
         <button className="mark" onClick={home} aria-label="Back to your documents">Weave</button>
         {info && <input key={info.title} className="title" aria-label="Document title" defaultValue={info.title} maxLength={120} readOnly={info.role === 'viewer'}
@@ -97,19 +104,22 @@ function Sheet({ id, uid, session, home }: { id: string; uid: string; session: S
         <span className="faces">{[...new Map([...session.peers.values()].map((p) => [p.uid, p])).values()].map((p) => <span key={p.uid} className="face" title={p.uid === uid ? 'You, in another window' : p.name} style={{ background: color(p.uid) }}>{p.name[0].toUpperCase()}</span>)}</span>
         <nav>
           <button aria-pressed={session.manual} onClick={() => session.setOffline(!session.manual)}>{session.manual ? 'Go online' : 'Work offline'}</button>
-          <button aria-pressed={finding} disabled={!!past} onClick={() => setFinding(!finding)}>Find</button>
+          <button aria-pressed={finding} disabled={!!past || preview} onClick={() => setFinding(!finding)}>Find</button>
           <button aria-pressed={threads} onClick={() => setThreads(!threads)}>Show threads</button>
-          <button aria-pressed={panel === 'history'} disabled={session.status !== 'live'} onClick={() => { setPanel(panel === 'history' ? null : 'history'); setPast(null); }}>History</button>
+          <button aria-pressed={panel === 'history'} disabled={session.status !== 'live'} onClick={() => { setPreview(false); setFinding(false); setPanel(panel === 'history' ? null : 'history'); setPast(null); }}>History</button>
+          <Theme />
           {info?.role === 'owner' && <button className="main" aria-pressed={panel === 'share'} onClick={() => { setPanel(panel === 'share' ? null : 'share'); setPast(null); }}>Share</button>}
         </nav>
       </header>
       {session.notice && <p className="notice" role="alert">{session.notice}{session.rescued && <button onClick={() => void navigator.clipboard.writeText(session.rescued)}>Copy the unsent text</button>}<button onClick={() => session.dismiss()}>Dismiss</button></p>}
       {panel === 'share' && info && <Share id={id} info={info} reload={load} />}
-      {finding && !past && <Find session={session} text={text} show={setSearch} close={() => { setFinding(false); box.current?.focus(); }} />}
+      {finding && !past && !preview && <Find session={session} text={text} show={setSearch} close={() => { setFinding(false); box.current?.focus(); }} />}
       <article className={`sheet${threads ? ' threads' : ''}`}>
         <div className="selvedge" aria-hidden="true">{[...share].map(([u, c]) => <span key={u} style={{ flexGrow: c, background: color(u) }} />)}</div>
         {threads && <p className="legend">{[...share].map(([u, c]) => <span key={u}><i style={{ background: color(u) }} />{nameOf(u)} {Math.round((c / text.length) * 100)}%</span>)}</p>}
-        {past ? <pre className="text past">{past.text || ' '}</pre> : (
+        {!past && <div className="tools">{session.canEdit && !preview && <Format session={session} box={box} />}
+          <button aria-pressed={preview} onClick={() => { setPreview(!preview); setFinding(false); }}>{preview ? 'Back to writing' : 'Preview'}</button><button onClick={() => { setFocus(true); setPanel(null); setFinding(false); }}>Focus</button></div>}
+        {past ? <pre className="text past">{past.text || ' '}</pre> : preview ? <Preview text={text} /> : (
           <div className="stack">
             {search && search.hits.length > 0 && <Marks text={text} search={search} />}
             <div className="text layer" aria-hidden="true">{layer}{'\u200b'}</div>

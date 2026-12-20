@@ -35,10 +35,14 @@ Press **Try it without an account**, then open the same address in a second wind
 - **Live editing** with named carets that stay attached to the text, not to an index.
 - **Offline work** stored in IndexedDB. A service worker keeps the app itself, so documents you have opened before open and stay editable with no connection.
 - **Threads** show who wrote what. Text that returns through undo is credited to whoever brought it back.
-- **Everyday tools**: find and replace, word count, opening text files, and download as `.txt` or `.md`.
+- **Everyday tools**: templates, Markdown formatting and preview, focus mode, dark theme, find and replace, word count, opening text files, and download as `.txt` or `.md`.
 - **History** replays the document at any edit, and can restore it. Lines that did not change keep their authors.
 - **Undo** reverses only your own edits, even after others have typed inside them.
 - **Accounts and sharing** with owner, editor and viewer roles, invite links, and immediate removal.
+
+| Templates | Dark theme |
+|---|---|
+| ![Documents page with templates](docs/home.png) | ![Markdown preview in the dark theme](docs/dark.png) |
 
 ![Find and replace](docs/find.png)
 

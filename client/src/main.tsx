@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { api } from './api.ts';
 import { Demo } from './demo.tsx';
 import { Editor } from './editor.tsx';
+import { applyTheme, TEMPLATES, Theme } from './extras.tsx';
 import './style.css';
 
 type User = { id: string; name: string; email: string | null };
@@ -33,7 +34,7 @@ function App() {
   if (!user) return <Welcome invited={!!invite} enter={(u, d) => { enter(u); if (d && !invite) go(`/d/${d}`); }} />;
   if (invite) return <Join token={invite} />;
   if (doc) return <Editor key={doc} id={doc} uid={user.id} home={() => go('/')} />;
-  return <Home user={user} leave={() => void api('POST', '/logout', {}).then(() => { localStorage.clear(); indexedDB.deleteDatabase('weave'); setUser(null); })} />;
+  return <Home user={user} leave={() => void api('POST', '/logout', {}).then(() => { const theme = localStorage.getItem('theme'); localStorage.clear(); if (theme) localStorage.setItem('theme', theme); indexedDB.deleteDatabase('weave'); setUser(null); })} />;
 }
 
 function Join({ token }: { token: string }) {
@@ -84,7 +85,7 @@ function Home({ user, leave }: { user: User; leave: () => void }) {
   const shown = docs?.filter((d) => d.title.toLowerCase().includes(filter.trim().toLowerCase()));
   const load = () => api<{ docs: Row[] }>('GET', '/docs').then((r) => setDocs(r.docs), (e) => setError(e.message));
   useEffect(() => { void load(); }, []);
-  const create = () => api<{ id: string }>('POST', '/docs', { title: 'Untitled' }).then((r) => go(`/d/${r.id}`), (e) => setError(e.message));
+  const create = (title = 'Untitled', text = '') => api<{ id: string }>('POST', '/docs', { title }).then((r) => { if (text) sessionStorage.setItem(`import/${r.id}`, text); go(`/d/${r.id}`); }, (e) => setError(e.message));
   const openFile = async (file: File | undefined) => {
     if (!file) return;
     if (file.size > 400_000) return setError('That file is too large. The limit is 400 KB.');
@@ -93,8 +94,13 @@ function Home({ user, leave }: { user: User; leave: () => void }) {
   };
   return (
     <main className="home">
-      <header className="bar"><p className="mark">Weave</p><span className="who">{user.name}{user.email ? '' : ', guest in this browser only'}</span><nav><button onClick={leave}>Sign out</button></nav></header>
-      <div className="head"><h1>Your documents</h1>{!!docs?.length && <input type="search" aria-label="Search your documents" placeholder="Search titles" value={filter} onChange={(e) => setFilter(e.target.value)} />}<label className="file">Open a text file<input type="file" accept=".txt,.md,.markdown,.csv,text/*" onChange={(e) => { void openFile(e.target.files?.[0]); e.target.value = ''; }} /></label><button className="main" onClick={() => void create()}>New document</button></div>
+      <header className="bar"><p className="mark">Weave</p><span className="who">{user.name}{user.email ? '' : ', guest in this browser only'}</span><nav><Theme /><button onClick={leave}>Sign out</button></nav></header>
+      <section className="starts" aria-label="Start something new">
+        <h1>What are you writing, {user.name.split(' ')[0]}?</h1>
+        <ul><li><button className="paper blank" onClick={() => void create()}><span aria-hidden="true">+</span><strong>Blank page</strong></button></li>
+          {TEMPLATES.map((t) => <li key={t.name}><button className="paper" style={{ '--dye': t.dye } as React.CSSProperties} onClick={() => void create(t.name, t.text)}><span aria-hidden="true">{t.text.replace(/[#*>]/g, '').replace(/\n\s*\n/g, '\n').replaceAll('- [ ]', '☐').trim()}</span><strong>{t.name}</strong></button></li>)}</ul>
+      </section>
+      <div className="head"><h2>Your documents</h2>{!!docs?.length && <input type="search" aria-label="Search your documents" placeholder="Search titles" value={filter} onChange={(e) => setFilter(e.target.value)} />}<label className="file">Open a text file<input type="file" accept=".txt,.md,.markdown,.csv,text/*" onChange={(e) => { void openFile(e.target.files?.[0]); e.target.value = ''; }} /></label><button className="main" onClick={() => void create()}>New document</button></div>
       {error && <p className="error" role="alert">{error}</p>}
       {docs?.length === 0 && <p>Nothing here yet. Create a document, or open an invite link someone sent you.</p>}
       {!!docs?.length && !shown?.length && <p>No document title contains "{filter.trim()}".</p>}
@@ -106,5 +112,6 @@ function Home({ user, leave }: { user: User; leave: () => void }) {
   );
 }
 
+applyTheme();
 if ('serviceWorker' in navigator) void navigator.serviceWorker.register('/sw.js').catch(() => {});
 createRoot(document.getElementById('root')!).render(<Safety><App /></Safety>);
