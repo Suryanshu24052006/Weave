@@ -58,6 +58,10 @@ Press **Try it without an account**, then open the same address in a second wind
 
 ## How it works
 
+[![Animated 3D diagram of how Weave works](docs/how-it-works-3d.webp)](https://suryanshu24052006.github.io/Suryanshu24052006/#weave)
+
+<sub>Click the diagram to rotate it in 3D.</sub>
+
 ```mermaid
 flowchart LR
   subgraph Browser
